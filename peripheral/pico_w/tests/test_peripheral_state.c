@@ -182,6 +182,198 @@ static void test_stream_payload_seq_and_filler(void) {
     assert(ps_stream_payload(&s, p, 6) == 6);
 }
 
+/* ---- Long writes: the prepared-write queue ----------------------------------------- */
+
+#define H_A 0x0021 /* two attribute handles */
+#define H_B 0x0023
+#define SEG 18     /* a Prepare Write segment at the default MTU of 23: 23 - 5 */
+
+typedef struct {
+    int calls;
+    uint16_t handle, offset, len;
+    uint8_t data[PS_LONG_MAX];
+} applied_t;
+
+static void record_apply(void *ctx, uint16_t handle, uint16_t offset, const uint8_t *data, uint16_t len) {
+    applied_t *a = ctx;
+    a->calls++;
+    a->handle = handle;
+    a->offset = offset;
+    a->len = len;
+    memcpy(a->data, data, len);
+}
+
+/* Applies the write to 0206's state the way main.c does: grow_only, and it cannot fail. */
+static void apply_long_value(void *ctx, uint16_t handle, uint16_t offset, const uint8_t *data, uint16_t len) {
+    ps_state_t *s = ctx;
+    (void)handle;
+    assert(ps_write_buffer(s->long_value, PS_LONG_MAX, &s->long_value_len, offset, data, len, true) == 0);
+}
+
+/* Queues `len` bytes of `value` from `offset` on, in SEG-byte segments. */
+static void queue_segments(ps_prep_t *q, uint16_t handle, uint16_t cap, uint16_t offset, const uint8_t *value,
+                           uint16_t len) {
+    for (uint16_t done = 0; done < len; done = (uint16_t)(done + SEG)) {
+        uint16_t n = (uint16_t)(len - done < SEG ? len - done : SEG);
+        assert(ps_prep_queue(q, handle, cap, (uint16_t)(offset + done), value + done, n) == 0);
+    }
+}
+
+static void test_prep_reassembles_in_order(void) {
+    ps_prep_t q = {0};
+    applied_t a = {0};
+    uint8_t value[PS_LONG_MAX];
+    for (int i = 0; i < PS_LONG_MAX; i++) value[i] = (uint8_t)(i + i / 256); /* no two halves alike */
+    queue_segments(&q, H_A, PS_LONG_MAX, 0, value, PS_LONG_MAX);
+    assert(ps_prep_validate(&q) == 0 && a.calls == 0); /* nothing is applied before Execute */
+    ps_prep_execute(&q, record_apply, &a);
+    assert(a.calls == 1 && a.handle == H_A && a.offset == 0 && a.len == PS_LONG_MAX);
+    assert(memcmp(a.data, value, PS_LONG_MAX) == 0);
+    ps_prep_execute(&q, record_apply, &a); /* Execute empties the queue */
+    assert(a.calls == 1);
+    /* A long write may start at an offset; it is applied there. */
+    queue_segments(&q, H_A, PS_LONG_MAX, 100, value, 2 * SEG);
+    ps_prep_execute(&q, record_apply, &a);
+    assert(a.calls == 2 && a.offset == 100 && a.len == 2 * SEG && memcmp(a.data, value, 2 * SEG) == 0);
+}
+
+static void test_prep_gap_or_disorder_fails_at_execute(void) {
+    /* {offset, len} pairs; each sequence goes wrong at its second segment. */
+    static const uint16_t cases[][3][2] = {
+        {{0, SEG}, {2 * SEG, SEG}, {SEG, SEG}},  /* a gap, then the missing segment late */
+        {{SEG, SEG}, {0, SEG}, {2 * SEG, SEG}},  /* backwards */
+        {{0, SEG}, {SEG / 2, SEG}, {0, 0}},      /* an overlap */
+        {{0, SEG}, {0, SEG}, {0, 0}},            /* a repeat */
+    };
+    uint8_t seg[SEG];
+    memset(seg, 0xEE, sizeof seg);
+    for (size_t c = 0; c < sizeof cases / sizeof cases[0]; c++) {
+        ps_state_t s = {0};
+        ps_reset(&s);
+        static const uint8_t old[4] = {1, 2, 3, 4};
+        assert(ps_write_buffer(s.long_value, PS_LONG_MAX, &s.long_value_len, 0, old, 4, true) == 0);
+        ps_prep_t q = {0};
+        for (int i = 0; i < 3; i++) {
+            /* Never an error while queueing (see test_prep_errors_wait_for_execute). */
+            assert(ps_prep_queue(&q, H_A, PS_LONG_MAX, cases[c][i][0], seg, cases[c][i][1]) == 0);
+        }
+        assert(ps_prep_validate(&q) == PS_ATT_ERR_INVALID_OFFSET);
+        ps_prep_execute(&q, apply_long_value, &s); /* BTstack cancels instead; nothing applies either way */
+        assert(s.long_value_len == 4 && memcmp(s.long_value, old, 4) == 0 && s.long_value[4] == 0);
+        assert(ps_prep_validate(&q) == 0); /* and the queue is empty again */
+    }
+}
+
+static void test_prep_past_capacity_fails_at_execute(void) {
+    uint8_t value[PS_LONG_MAX] = {0};
+    applied_t a = {0};
+    ps_prep_t q = {0};
+    /* Exactly the capacity is fine: 256 bytes into a 256-byte value, 512 into 512. */
+    queue_segments(&q, H_A, PS_RW_MAX, 0, value, PS_RW_MAX);
+    assert(ps_prep_validate(&q) == 0);
+    ps_prep_execute(&q, record_apply, &a);
+    assert(a.calls == 1 && a.len == PS_RW_MAX);
+    queue_segments(&q, H_A, PS_LONG_MAX, 0, value, PS_LONG_MAX);
+    ps_prep_execute(&q, record_apply, &a);
+    assert(a.calls == 2 && a.len == PS_LONG_MAX);
+    /* One byte more fails: the check is against the characteristic's maximum size. */
+    queue_segments(&q, H_A, PS_RW_MAX, 0, value, PS_RW_MAX + 1);
+    assert(ps_prep_validate(&q) == PS_ATT_ERR_INVALID_OFFSET);
+    ps_prep_execute(&q, record_apply, &a);
+    assert(a.calls == 2);
+    /* A first segment that starts past the end fails too. */
+    assert(ps_prep_queue(&q, H_A, PS_LONG_MAX, PS_LONG_MAX - 4, value, SEG) == 0);
+    assert(ps_prep_validate(&q) == PS_ATT_ERR_INVALID_OFFSET);
+    ps_prep_reset(&q);
+    /* The capacity is clamped to the queue's own storage. */
+    queue_segments(&q, H_A, 4 * PS_LONG_MAX, 0, value, PS_LONG_MAX);
+    assert(ps_prep_queue(&q, H_A, 4 * PS_LONG_MAX, PS_LONG_MAX, value, SEG) == 0);
+    assert(ps_prep_validate(&q) == PS_ATT_ERR_INVALID_OFFSET);
+}
+
+static void test_prep_second_handle_is_queue_full(void) {
+    uint8_t seg[SEG];
+    memset(seg, 0x42, sizeof seg);
+    applied_t a = {0};
+    ps_prep_t q = {0};
+    assert(ps_prep_queue(&q, H_A, PS_LONG_MAX, 0, seg, SEG) == 0);
+    /* Ruling R15: one attribute per transaction. The refused segment is not queued. */
+    assert(ps_prep_queue(&q, H_B, PS_LONG_MAX, SEG, seg, SEG) == PS_ATT_ERR_PREPARE_QUEUE_FULL);
+    assert(ps_prep_queue(&q, H_B, PS_LONG_MAX, 0, seg, SEG) == PS_ATT_ERR_PREPARE_QUEUE_FULL);
+    assert(ps_prep_validate(&q) == 0);
+    ps_prep_execute(&q, record_apply, &a);
+    assert(a.calls == 1 && a.handle == H_A && a.len == SEG);
+}
+
+typedef struct {
+    ps_state_t s;
+    int commands;
+    uint32_t actions;
+} control_point_t;
+
+/* Applies the write to the control point the way main.c does: one btleplug command. */
+static void apply_control_point(void *ctx, uint16_t handle, uint16_t offset, const uint8_t *data, uint16_t len) {
+    control_point_t *cp = ctx;
+    (void)handle;
+    (void)offset;
+    cp->commands++;
+    cp->actions |= ps_btleplug_command(&cp->s, data, len).actions;
+}
+
+static void test_prep_control_point_runs_once_at_execute(void) {
+    control_point_t cp = {0};
+    ps_reset(&cp.s);
+    ps_prep_t q = {0};
+    /* 0x06 with a 100-byte payload: 101 bytes, six segments. */
+    uint8_t cmd[101];
+    memset(cmd, 0x5A, sizeof cmd);
+    cmd[0] = 0x06;
+    queue_segments(&q, H_A, PS_LONG_MAX, 0, cmd, sizeof cmd);
+    assert(ps_prep_validate(&q) == 0);
+    assert(cp.commands == 0 && cp.s.notify_payload_len == 0); /* not while queueing or validating */
+    ps_prep_execute(&q, apply_control_point, &cp);
+    assert(cp.commands == 1 && cp.s.notify_payload_len == 100 && cp.s.notify_payload[99] == 0x5A);
+    ps_prep_execute(&q, apply_control_point, &cp);
+    assert(cp.commands == 1);
+    /* Cancelled (Execute Write with flags 0): the command never runs. */
+    uint8_t start[] = {0x01};
+    assert(ps_prep_queue(&q, H_A, PS_LONG_MAX, 0, start, sizeof start) == 0);
+    ps_prep_reset(&q);
+    ps_prep_execute(&q, apply_control_point, &cp);
+    assert(cp.commands == 1 && (cp.actions & PS_ACT_START_PERIODIC) == 0);
+}
+
+/* Item 18. A segment that fails is reported at Execute through ps_prep_validate, never by
+ * ps_prep_queue. BTstack latches an Invalid Offset (or Invalid Attribute Value Length) that the
+ * write callback returns while queueing (att_db.c:1219), and clears the latch only when it reports
+ * it at Execute: not on a cancel (att_db.c:1280) nor on a disconnect (att_server.c:393). An error
+ * returned here would therefore fail the next valid long write, even on a new connection. */
+static void test_prep_errors_wait_for_execute(void) {
+    uint8_t seg[SEG] = {0};
+    ps_prep_t q = {0};
+    assert(ps_prep_queue(&q, H_A, PS_LONG_MAX, PS_LONG_MAX - 1, seg, SEG) == 0); /* past the end */
+    assert(ps_prep_queue(&q, H_A, PS_LONG_MAX, 3, seg, SEG) == 0);                /* out of order */
+    assert(ps_prep_validate(&q) == PS_ATT_ERR_INVALID_OFFSET);
+}
+
+/* Both a cancel and a disconnect reach ps_prep_reset (main.c: ATT_TRANSACTION_MODE_CANCEL, which
+ * BTstack also sends on a disconnect, and on_disconnection_complete). */
+static void test_prep_cancel_and_disconnect_drop_the_error(void) {
+    uint8_t value[2 * SEG];
+    for (int i = 0; i < 2 * SEG; i++) value[i] = (uint8_t)i;
+    applied_t a = {0};
+    ps_prep_t q = {0};
+    assert(ps_prep_queue(&q, H_A, PS_LONG_MAX, PS_LONG_MAX - 1, value, SEG) == 0);
+    assert(ps_prep_validate(&q) == PS_ATT_ERR_INVALID_OFFSET);
+    ps_prep_reset(&q);
+    assert(ps_prep_validate(&q) == 0);
+    /* The next long write, on this connection or a new one, goes through. */
+    queue_segments(&q, H_B, PS_LONG_MAX, 0, value, sizeof value);
+    assert(ps_prep_validate(&q) == 0);
+    ps_prep_execute(&q, record_apply, &a);
+    assert(a.calls == 1 && a.handle == H_B && a.len == sizeof value && memcmp(a.data, value, sizeof value) == 0);
+}
+
 int main(void) {
     test_reset_zeroes_everything();
     test_btleplug_opcodes();
@@ -194,6 +386,13 @@ int main(void) {
     test_wwr_sequence_tracking();
     test_counter_read_le_and_increments();
     test_stream_payload_seq_and_filler();
+    test_prep_reassembles_in_order();
+    test_prep_gap_or_disorder_fails_at_execute();
+    test_prep_past_capacity_fails_at_execute();
+    test_prep_second_handle_is_queue_full();
+    test_prep_control_point_runs_once_at_execute();
+    test_prep_errors_wait_for_execute();
+    test_prep_cancel_and_disconnect_drop_the_error();
     puts("ALL PASSED");
     return 0;
 }

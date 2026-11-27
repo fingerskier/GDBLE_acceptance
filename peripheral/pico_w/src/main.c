@@ -68,6 +68,10 @@ _Static_assert(sizeof(GDBLE_REF_NAME) >= 2u && sizeof(GDBLE_REF_NAME) - 1u <= 19
 #define H_DUP_NOTIFY           ATT_CHARACTERISTIC_00000301_B5A3_F393_E0A9_E50E24DCCA9E_02_VALUE_HANDLE
 #define H_DUP_NOTIFY_CCC       ATT_CHARACTERISTIC_00000301_B5A3_F393_E0A9_E50E24DCCA9E_02_CLIENT_CONFIGURATION_HANDLE
 
+/* peripheral_state.c has no BTstack headers, so it carries its own copies of these. */
+_Static_assert(PS_ATT_ERR_INVALID_OFFSET == ATT_ERROR_INVALID_OFFSET, "ATT error code mismatch");
+_Static_assert(PS_ATT_ERR_PREPARE_QUEUE_FULL == ATT_ERROR_PREPARE_QUEUE_FULL, "ATT error code mismatch");
+
 static ps_state_t ps;
 static hci_con_handle_t con_handle = HCI_CON_HANDLE_INVALID; /* one connection at a time */
 static bd_addr_t peer_addr;
@@ -538,53 +542,38 @@ static int value_write(uint16_t handle, uint16_t offset, const uint8_t *data, ui
     }
 }
 
-/* Long writes (Prepare Write + Execute Write). Segments must arrive in order for one
- * attribute; they are reassembled and applied as one write on Execute, as Zephyr's ATT
- * layer does for btleplug's firmware. */
-static struct {
-    uint16_t handle; /* 0: nothing queued */
-    uint16_t offset; /* offset of the first segment */
-    uint16_t len;
-    uint8_t error;   /* sticky: Invalid Offset, reported by BTstack on Execute */
-    uint8_t data[PS_LONG_MAX];
-} prep;
-
-static void prep_reset(void) {
-    prep.handle = 0;
-    prep.len = 0;
-    prep.error = 0;
-}
+/* Long writes (Prepare Write + Execute Write), queued and checked by peripheral_state.c and
+ * applied as one write on Execute. One attribute per transaction. */
+static ps_prep_t prep;
 
 /* The largest value a long write may build up, or 0 if the handle takes none. */
 static uint16_t long_write_capacity(uint16_t handle) {
     switch (handle) {
     case H_WRITE_WITH_RESP:
     case H_READ_WRITE: return PS_RW_MAX;
-    case H_LONG_VALUE: return PS_LONG_MAX;
+    case H_LONG_VALUE:
     case H_CONTROL_POINT:
-    case H_GDBLE_CONTROL: return sizeof prep.data;
+    case H_GDBLE_CONTROL: return PS_LONG_MAX;
     default: return 0;
     }
 }
 
+/* ATT_TRANSACTION_MODE_ACTIVE: one Prepare Write segment. The errors returned here are sent
+ * at once. A bad offset is not among them: ps_prep_queue keeps it for VALIDATE, because
+ * BTstack would latch it past a cancel or a disconnect. */
 static int prep_queue(uint16_t handle, uint16_t offset, const uint8_t *data, uint16_t len) {
     if (handle == H_ERROR_CHAR) return ERROR_CHAR_ATT_ERROR;
     if (handle == H_REFUSED_NOTIFY_CCC) return ATT_ERROR_WRITE_REQUEST_REJECTED;
     uint16_t cap = long_write_capacity(handle);
     if (cap == 0) return ATT_ERROR_REQUEST_NOT_SUPPORTED;
-    if (prep.handle == 0) {
-        prep.handle = handle;
-        prep.offset = offset;
-    } else if (handle != prep.handle) {
-        return ATT_ERROR_PREPARE_QUEUE_FULL; /* one attribute per transaction */
-    }
-    if (prep.error == 0 && (offset != prep.offset + prep.len || (uint32_t)offset + len > cap)) {
-        prep.error = ATT_ERROR_INVALID_OFFSET;
-    }
-    if (prep.error != 0) return prep.error;
-    memcpy(&prep.data[prep.len], data, len);
-    prep.len = (uint16_t)(prep.len + len);
-    return 0;
+    return ps_prep_queue(&prep, handle, cap, offset, data, len);
+}
+
+/* ATT_TRANSACTION_MODE_EXECUTE: the reassembled write. It cannot fail, because the offsets
+ * and sizes were checked while queueing (and BTstack ignores the result anyway). */
+static void prep_apply(void *ctx, uint16_t handle, uint16_t offset, const uint8_t *data, uint16_t len) {
+    (void)ctx;
+    (void)value_write(handle, offset, data, len);
 }
 
 static int att_write_callback(hci_con_handle_t con, uint16_t handle, uint16_t transaction_mode,
@@ -596,14 +585,12 @@ static int att_write_callback(hci_con_handle_t con, uint16_t handle, uint16_t tr
     case ATT_TRANSACTION_MODE_ACTIVE:
         return prep_queue(handle, offset, buffer, buffer_size);
     case ATT_TRANSACTION_MODE_VALIDATE:
-        return prep.error; /* every segment was checked as it was queued */
+        return ps_prep_validate(&prep);
     case ATT_TRANSACTION_MODE_EXECUTE:
-        /* Cannot fail: offsets and sizes were checked while queueing. */
-        if (prep.handle != 0 && prep.error == 0) (void)value_write(prep.handle, prep.offset, prep.data, prep.len);
-        prep_reset();
+        ps_prep_execute(&prep, prep_apply, NULL);
         return 0;
-    case ATT_TRANSACTION_MODE_CANCEL:
-        prep_reset();
+    case ATT_TRANSACTION_MODE_CANCEL: /* also sent by BTstack on a disconnect */
+        ps_prep_reset(&prep);
         return 0;
     default:
         return 0;
@@ -632,7 +619,7 @@ static void on_disconnection_complete(const uint8_t *packet) {
     periodic_stop(); /* as btleplug's disconnected() */
     stream_stop();
     ccc_clear();
-    prep_reset();
+    ps_prep_reset(&prep);
     tx_pending = 0;
     indication_in_flight = false;
     if (silent) {

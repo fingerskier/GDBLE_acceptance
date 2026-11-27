@@ -127,3 +127,40 @@ uint16_t ps_stream_payload(ps_state_t *s, uint8_t *out, uint16_t cap) {
     }
     return n;
 }
+
+void ps_prep_reset(ps_prep_t *q) {
+    q->handle = 0;
+    q->offset = 0;
+    q->len = 0;
+    q->error = 0;
+}
+
+uint8_t ps_prep_queue(ps_prep_t *q, uint16_t handle, uint16_t cap, uint16_t offset,
+                      const uint8_t *data, uint16_t len) {
+    if (cap > sizeof q->data) cap = sizeof q->data;
+    if (q->handle == 0) {
+        q->handle = handle;
+        q->offset = offset;
+    } else if (handle != q->handle) {
+        return PS_ATT_ERR_PREPARE_QUEUE_FULL; /* one attribute per transaction */
+    }
+    if (q->error != 0) return 0; /* already failed; Execute reports it */
+    uint32_t end = (uint32_t)offset + len;
+    if ((uint32_t)offset != (uint32_t)q->offset + q->len || end > cap) {
+        q->error = PS_ATT_ERR_INVALID_OFFSET;
+        return 0;
+    }
+    /* q->len + len == end - q->offset <= cap <= sizeof q->data */
+    if (len) memcpy(&q->data[q->len], data, len);
+    q->len = (uint16_t)(q->len + len);
+    return 0;
+}
+
+uint8_t ps_prep_validate(const ps_prep_t *q) {
+    return q->error;
+}
+
+void ps_prep_execute(ps_prep_t *q, ps_prep_apply_t apply, void *ctx) {
+    if (q->handle != 0 && q->error == 0) apply(ctx, q->handle, q->offset, q->data, q->len);
+    ps_prep_reset(q);
+}
