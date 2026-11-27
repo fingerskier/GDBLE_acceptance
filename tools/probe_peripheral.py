@@ -48,6 +48,7 @@ CONTROL_POINT = _uuid("control", "control_point")
 STATIC_READ = _uuid("rw", "static_read")
 COUNTER_READ = _uuid("rw", "counter_read")
 READ_WRITE = _uuid("rw", "read_write")
+LONG_VALUE = _uuid("rw", "long_value")
 WRITE_WITHOUT_RESP = _uuid("rw", "write_without_resp")
 ERROR_CHAR = _uuid("rw", "error_char")
 WRITE_LOG = _uuid("rw", "write_log")
@@ -66,6 +67,14 @@ STREAM_LEN = 20
 STREAM_SECONDS = 3.0
 RATE_TOLERANCE = 0.20
 INDICATION_WAIT_S = 3.0
+WRITE_SETTLE_S = 0.5  # for writes without response to land before the log is read
+
+# All of 0206, as little-endian u16 counters 0, 1, 2, ...: no two byte pairs are alike, so a
+# segment applied at the wrong offset shows. It is longer than the ATT MTU, so bleak (through
+# CoreBluetooth, BlueZ or WinRT) sends it as Prepare Write requests and an Execute Write.
+LONG_PAYLOAD = struct.pack(
+    f"<{PROFILE.limits['long_value_size'] // 2}H", *range(PROFILE.limits["long_value_size"] // 2)
+)
 
 
 class Report:
@@ -138,8 +147,11 @@ async def probe(args: argparse.Namespace) -> bool:
     await report.run("advert", advert)
 
     async with BleakClient(device, timeout=args.timeout) as client:
-        # Known starting state: write log, counters and stream sequence cleared.
-        await client.write_gatt_char(CONTROL_POINT, bytes([BTLEPLUG_RESET]), response=True)
+        async def setup_reset():
+            # A known starting state: the write log, counters, 0206 and the stream sequence
+            # cleared. Reported as a step of its own, so a failure here doesn't pass for a
+            # failure to connect, and the other steps still run.
+            await client.write_gatt_char(CONTROL_POINT, bytes([BTLEPLUG_RESET]), response=True)
 
         async def gatt():
             return "; ".join(compare_gatt(PROFILE, discovered_services(client))) or None
@@ -159,10 +171,21 @@ async def probe(args: argparse.Namespace) -> bool:
             got = bytes(await client.read_gatt_char(READ_WRITE))
             return None if got == payload else f"wrote {payload.hex()}, read {got.hex()}"
 
+        async def long_write():
+            await client.write_gatt_char(LONG_VALUE, LONG_PAYLOAD, response=True)
+            got = bytes(await client.read_gatt_char(LONG_VALUE))
+            if got == LONG_PAYLOAD:
+                return None
+            first = next(
+                (i for i, (a, b) in enumerate(zip(got, LONG_PAYLOAD)) if a != b),
+                min(len(got), len(LONG_PAYLOAD)),
+            )
+            return f"wrote {len(LONG_PAYLOAD)} bytes, read {len(got)}; they differ from byte {first}"
+
         async def write_without_response():
             for seq in range(10):
                 await client.write_gatt_char(WRITE_WITHOUT_RESP, bytes([seq]), response=False)
-            await asyncio.sleep(0.5)  # let the unacknowledged writes land
+            await asyncio.sleep(WRITE_SETTLE_S)
             got = bytes(await client.read_gatt_char(WRITE_LOG))
             return None if got == bytes.fromhex("0a000900") else f"write log {got.hex()}, expected 0a000900"
 
@@ -225,10 +248,12 @@ async def probe(args: argparse.Namespace) -> bool:
             got = bytes(await client.read_gatt_char(WRITE_LOG))
             return None if got == bytes(4) else f"write log {got.hex()} after reset, expected 00000000"
 
+        await report.run("setup-reset", setup_reset)
         await report.run("gatt", gatt)
         await report.run("static read", static_read)
         await report.run("counter increments", counter)
         await report.run("write/read round trip", round_trip)
+        await report.run("long write", long_write)
         await report.run("write without response", write_without_response)
         await report.run("stream", stream)
         await report.run("indication", indication)
