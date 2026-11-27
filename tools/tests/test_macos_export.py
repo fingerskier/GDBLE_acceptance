@@ -13,6 +13,8 @@ from tools.macos_export import (
     read_usage_string,
 )
 
+COMMIT = "abc1234"
+
 USAGE = "GDBLE Acceptance connects to the BLE reference peripheral."
 PRESETS = f"""[preset.0]
 
@@ -36,15 +38,19 @@ application/additional_plist_content="<key>{KEY}</key><string>{USAGE}</string>"
 
 
 class FakeRunner:
-    """Records commands; plutil -extract succeeds once the key is present (or inserted)."""
+    """Records commands; plutil -extract succeeds once the key is present (or inserted), and
+    git rev-parse reports `commit`."""
 
-    def __init__(self, has_key, fail=None):
+    def __init__(self, has_key, fail=None, commit=COMMIT):
         self.has_key = has_key
         self.fail = fail
+        self.commit = commit
         self.calls = []
 
     def __call__(self, cmd):
         self.calls.append(list(cmd))
+        if cmd[0] == "git":
+            return Result(0, self.commit)
         if cmd[:2] == ["plutil", "-insert"]:
             self.has_key = True
         if cmd[0] == "plutil" and cmd[1] == "-extract":
@@ -68,12 +74,26 @@ class UsageStringTests(unittest.TestCase):
             read_usage_string(text, "macOS")
 
 
+def make_project(root: Path, pin: bool = True) -> Path:
+    """A project directory as tools/fetch_addon.py leaves it: app/pin.json exists."""
+    project = root / "godot"
+    (project / "app").mkdir(parents=True)
+    if pin:
+        (project / "app" / "pin.json").write_text('{"pinned": true}\n', encoding="utf-8")
+    return project
+
+
 class ExportTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.tmp = Path(self._tmp.name)
+        self.project = make_project(self.tmp)
+
     def run_export(self, runner):
-        with tempfile.TemporaryDirectory() as tmp:
-            app = Path(tmp) / "out" / "My App.app"
-            inserted = export_macos("/engine/Godot", Path("godot"), "macOS", app, USAGE, runner)
-            self.assertTrue(app.parent.is_dir())
+        app = self.tmp / "out" / "My App.app"
+        inserted = export_macos("/engine/Godot", self.project, "macOS", app, USAGE, runner)
+        self.assertTrue(app.parent.is_dir())
         return app, inserted
 
     def test_inserts_the_key_when_the_engine_dropped_it(self):
@@ -84,7 +104,8 @@ class ExportTests(unittest.TestCase):
         self.assertEqual(
             runner.calls,
             [
-                ["/engine/Godot", "--headless", "--path", "godot", "--export-release", "macOS", str(app)],
+                ["git", "-C", str(self.project), "rev-parse", "--short", "HEAD"],
+                ["/engine/Godot", "--headless", "--path", str(self.project), "--export-release", "macOS", str(app)],
                 ["plutil", "-extract", KEY, "raw", plist],
                 ["plutil", "-insert", KEY, "-string", USAGE, plist],
                 ["codesign", "--force", "--deep", "--sign", "-", str(app)],
@@ -105,7 +126,7 @@ class ExportTests(unittest.TestCase):
         runner = FakeRunner(has_key=False, fail="/engine/Godot")
         with self.assertRaises(ExportError):
             self.run_export(runner)
-        self.assertEqual(len(runner.calls), 1)
+        self.assertEqual(len(runner.calls), 2)
         runner = FakeRunner(has_key=False, fail="codesign")
         with self.assertRaises(ExportError):
             self.run_export(runner)
@@ -121,6 +142,35 @@ class ExportTests(unittest.TestCase):
 
         with self.assertRaises(ExportError):
             self.run_export(Lost(has_key=False))
+
+    def test_stamps_the_build_commit_before_exporting(self):
+        stamp = self.project / "app" / "build_commit.txt"
+        seen = []
+
+        class Watching(FakeRunner):
+            def __call__(self, cmd):
+                if cmd[0] == "/engine/Godot":
+                    seen.append(stamp.read_text(encoding="utf-8") if stamp.is_file() else None)
+                return super().__call__(cmd)
+
+        self.run_export(Watching(has_key=True))
+        self.assertEqual(seen, [COMMIT + "\n"], "build_commit.txt must be written before the Godot export")
+
+    def test_missing_pin_fails_before_anything_runs(self):
+        project = make_project(self.tmp / "unfetched", pin=False)
+        runner = FakeRunner(has_key=True)
+        with self.assertRaisesRegex(ExportError, r"pin\.json.*fetch_addon\.py"):
+            export_macos("/engine/Godot", project, "macOS", self.tmp / "out" / "A.app", USAGE, runner)
+        self.assertEqual(runner.calls, [])
+        self.assertFalse((project / "app" / "build_commit.txt").exists())
+
+    def test_unusable_rev_parse_output_is_an_error(self):
+        for output in ("", "fatal: not a git repository", "ABC1234"):
+            with self.subTest(output=output):
+                runner = FakeRunner(has_key=True, commit=output)
+                with self.assertRaisesRegex(ExportError, "commit"):
+                    self.run_export(runner)
+                self.assertEqual([c[0] for c in runner.calls], ["git"])
 
 
 class MainTests(unittest.TestCase):

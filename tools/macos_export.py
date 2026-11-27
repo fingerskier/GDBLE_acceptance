@@ -2,6 +2,10 @@
 
 Usage: macos_export.py --godot PATH_TO_GODOT_BINARY [--preset macOS] [--app PATH]
 
+Run `python3 tools/fetch_addon.py` first: the export refuses to start without
+godot/app/pin.json. It first stamps godot/app/build_commit.txt with `git rev-parse --short HEAD`;
+the presets' include_filter puts both files into the export.
+
 Godot 4.2.2 has no `application/additional_plist_content` export option, so its macOS export
 silently drops NSBluetoothAlwaysUsageDescription from Info.plist, and macOS (TCC) kills an app
 that touches Bluetooth without it. Godot 4.3 and later keep it. This tool exports, inserts the
@@ -78,13 +82,29 @@ def _must(runner: Runner, cmd: list[str], what: str) -> Result:
     return result
 
 
+def stamp_build(project: Path, runner: Runner = run_command) -> str:
+    """Write <project>/app/build_commit.txt from `git rev-parse --short HEAD` and return the commit.
+
+    Refuses to stamp a project without app/pin.json: an export must carry the addon's provenance too.
+    """
+    pin = project / "app" / "pin.json"
+    if not pin.is_file():
+        raise ExportError(f"{pin} is missing: run `python3 tools/fetch_addon.py` first")
+    commit = _must(runner, ["git", "-C", str(project), "rev-parse", "--short", "HEAD"], "git rev-parse").output
+    if not re.fullmatch(r"[0-9a-f]{4,40}", commit):
+        raise ExportError(f"git rev-parse --short HEAD gave no commit: {commit!r}")
+    (project / "app" / "build_commit.txt").write_text(commit + "\n", encoding="utf-8")
+    return commit
+
+
 def export_macos(
     godot: str, project: Path, preset: str, app: Path, usage: str, runner: Runner = run_command
 ) -> bool:
-    """Export, make sure Info.plist has the usage string, re-sign ad-hoc and verify.
+    """Stamp the build, export, make sure Info.plist has the usage string, re-sign ad-hoc and verify.
 
     Returns True when this tool had to insert the key (the engine dropped it).
     """
+    stamp_build(project, runner)
     app.parent.mkdir(parents=True, exist_ok=True)
     _must(runner, [godot, "--headless", "--path", str(project), "--export-release", preset, str(app)], "Godot export")
     plist = str(app / "Contents" / "Info.plist")

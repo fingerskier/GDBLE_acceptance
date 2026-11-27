@@ -18,7 +18,7 @@ Hand-recorded runs of the GDBLE acceptance rig. Automated runs write their own r
 
 ### macOS export
 
-Export with `python3 tools/macos_export.py --godot <path to Godot binary>` (after `python3 tools/fetch_addon.py` and `git rev-parse --short HEAD > godot/app/build_commit.txt`). The app lands in `build/macos/GDBLE Acceptance.app`.
+Export with `python3 tools/macos_export.py --godot <path to Godot binary>`, after `python3 tools/fetch_addon.py`: the tool refuses to export without `godot/app/pin.json`, and it writes `godot/app/build_commit.txt` (`git rev-parse --short HEAD`) itself before exporting. The app lands in `build/macos/GDBLE Acceptance.app`.
 
 - macOS kills an app that touches Bluetooth without `NSBluetoothAlwaysUsageDescription` in its `Info.plist`.
 - Godot 4.2.2 has no `application/additional_plist_content` export option, so its export silently drops the string. Godot 4.3 and later (4.7.2 included) keep it. `tools/macos_export.py` exports, inserts the key from the preset only when it is missing, re-signs ad-hoc (`codesign --force --deep --sign -`), then verifies the signature and the key.
