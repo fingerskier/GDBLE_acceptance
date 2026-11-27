@@ -6,12 +6,14 @@ on:
       - 'profile/**'
       - 'tools/**'
       - 'peripheral/**'
+      - 'godot/checks/profile_gen.gd'
       - '.github/workflows/peripheral.yml'
   pull_request:
     paths:
       - 'profile/**'
       - 'tools/**'
       - 'peripheral/**'
+      - 'godot/checks/profile_gen.gd'
       - '.github/workflows/peripheral.yml'
 
 permissions:
