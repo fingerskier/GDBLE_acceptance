@@ -9,7 +9,8 @@ both back.
 
 pin.json records where the installed addon came from: pinned (false for --path), source
 (commit, artifact or path), repo, commit, run_id, artifact, and source_sha256 (read from the
-installed BUILD_INFO.json). commit is the locked commit in commit mode, else null.
+installed BUILD_INFO.json). commit is the locked commit in commit mode and the workflow run's
+headSha in artifact mode (null for --path). P3's results report it as addon.source_commit.
 """
 
 from __future__ import annotations
@@ -46,6 +47,7 @@ ADDON_SUBPATH = "addons/gdble"
 # Either file marks a directory as a GDBLE addon, which --dest may replace.
 ADDON_MARKERS = ("BUILD_INFO.json", "gdble.gdextension")
 _SHA256_RE = re.compile(r"[0-9a-f]{64}")
+_COMMIT_RE = re.compile(r"[0-9a-f]{40}")
 # Never follow a symlink, and don't block on a FIFO swapped in for a file.
 _OPEN_FLAGS = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
 
@@ -272,6 +274,19 @@ def _find_addon_root(tmp: Path) -> Path:
     raise AddonError("downloaded artifact contains no BUILD_INFO.json")
 
 
+def _run_head_sha(lock: AddonLock, runner) -> str:
+    """The commit the artifact's workflow run was triggered for: its headSha."""
+    cmd = ["gh", "run", "view", str(lock.run_id), "-R", _repo_slug(lock.repo), "--json", "headSha"]
+    result = runner(cmd, check=True, capture_output=True, text=True)
+    try:
+        head_sha = json.loads(result.stdout).get("headSha")
+    except (AttributeError, TypeError, ValueError) as error:
+        raise AddonError(f"`gh run view {lock.run_id}` reported no headSha") from error
+    if not isinstance(head_sha, str) or not _COMMIT_RE.fullmatch(head_sha):
+        raise AddonError(f"run {lock.run_id} has no valid headSha: {head_sha!r}")
+    return head_sha
+
+
 def fetch(lock: AddonLock, dest: Path, *, runner=subprocess.run, pin_path: Path | None = None) -> Path:
     """Fetch the locked addon, verify it, and install it at dest with its pin.json.
 
@@ -286,8 +301,9 @@ def fetch(lock: AddonLock, dest: Path, *, runner=subprocess.run, pin_path: Path 
             runner(["git", "clone", "--filter=blob:none", "--no-checkout", "--", lock.repo, str(clone)], check=True)
             runner(["git", "-C", str(clone), "sparse-checkout", "set", ADDON_SUBPATH], check=True)
             runner(["git", "-C", str(clone), "checkout", lock.commit], check=True)
-            addon = clone / ADDON_SUBPATH
+            addon, commit = clone / ADDON_SUBPATH, lock.commit
         else:
+            commit = _run_head_sha(lock, runner)
             out = tmp / "artifact"
             out.mkdir()
             runner(
@@ -302,7 +318,7 @@ def fetch(lock: AddonLock, dest: Path, *, runner=subprocess.run, pin_path: Path 
             "pinned": True,
             "source": lock.source,
             "repo": lock.repo,
-            "commit": lock.commit,
+            "commit": commit,
             "run_id": lock.run_id,
             "artifact": lock.artifact,
         })

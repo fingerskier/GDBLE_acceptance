@@ -15,6 +15,7 @@ from tools.fetch_addon import AddonError, fetch, install_local, main, verify_add
 
 COMMIT = "a" * 40
 SHA = "b" * 64
+HEAD_SHA = "c" * 40
 
 
 def sha(data: bytes) -> str:
@@ -62,11 +63,13 @@ def old_install(tmp: Path) -> tuple[Path, Path]:
     return dest, pin
 
 
-def artifact_runner(calls: list, layout: str = ""):
-    """Fake `gh`: `run download` writes an addon under layout."""
+def artifact_runner(calls: list, layout: str = "", head_sha: str = HEAD_SHA):
+    """Fake `gh`: `run view` reports head_sha; `run download` writes an addon under layout."""
 
     def runner(cmd, **kw):
         calls.append(list(cmd))
+        if cmd[:3] == ["gh", "run", "view"]:
+            return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps({"headSha": head_sha}) + "\n", stderr="")
         build_addon(Path(cmd[cmd.index("-D") + 1]) / layout)
         return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
 
@@ -306,17 +309,32 @@ class FetchTests(unittest.TestCase):
              "run_id": None, "artifact": None, "source_sha256": SHA},
         )
 
-    def test_artifact_mode_command(self):
+    def test_artifact_mode_commands_and_pin(self):
         calls = []
         lock = AddonLock("artifact", "https://github.com/o/r", None, 42, "addon", SHA)
         dest = self.tmp / "godot" / "addons" / "gdble"
         fetch(lock, dest, runner=artifact_runner(calls))
-        self.assertEqual(calls[0][:3], ["gh", "run", "download"])
-        self.assertEqual(calls[0][3], "42")
-        self.assertEqual(calls[0][calls[0].index("-R") + 1], "o/r")
-        self.assertEqual(calls[0][calls[0].index("-n") + 1], "addon")
+        self.assertEqual(calls[0], ["gh", "run", "view", "42", "-R", "o/r", "--json", "headSha"])
+        self.assertEqual(calls[1][:4], ["gh", "run", "download", "42"])
+        self.assertEqual(calls[1][calls[1].index("-R") + 1], "o/r")
+        self.assertEqual(calls[1][calls[1].index("-n") + 1], "addon")
         pin = json.loads((self.tmp / "godot" / "app" / "pin.json").read_text(encoding="utf-8"))
-        self.assertEqual((pin["pinned"], pin["run_id"], pin["artifact"]), (True, 42, "addon"))
+        # P3's results take addon.source_commit from pin.json's commit: here, the run's headSha.
+        self.assertEqual(
+            pin,
+            {"pinned": True, "source": "artifact", "repo": "https://github.com/o/r", "commit": HEAD_SHA,
+             "run_id": 42, "artifact": "addon", "source_sha256": SHA},
+        )
+
+    def test_artifact_mode_refuses_a_bad_head_sha(self):
+        for head_sha in ("", "abc", "C" * 40, None):
+            with self.subTest(head_sha=head_sha):
+                lock = AddonLock("artifact", "https://github.com/o/r", None, 42, "addon", SHA)
+                dest, pin = old_install(self.tmp / f"bad-{head_sha}")
+                with self.assertRaisesRegex(AddonError, "headSha"):
+                    fetch(lock, dest, runner=artifact_runner([], head_sha=head_sha))
+                self.assertEqual((dest / "gdble.gdextension").read_text(encoding="utf-8"), "old\n")
+                self.assertEqual(json.loads(pin.read_text(encoding="utf-8"))["commit"], "old")
 
     def test_failed_verify_leaves_dest_untouched(self):
         def runner(cmd, **kw):

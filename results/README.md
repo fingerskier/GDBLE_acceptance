@@ -12,6 +12,10 @@ Hand-recorded runs of the GDBLE acceptance rig. Automated runs write their own r
 
 ## Notes
 
+### Addon provenance
+
+`python3 tools/fetch_addon.py` writes `godot/app/pin.json` next to the installed addon. Its `commit` is the locked commit in commit mode, the workflow run's `headSha` (from `gh run view <run_id> --json headSha`) in artifact mode, and null for an unpinned `--path` install. P3's results take `addon.source_commit` from it.
+
 ### macOS export
 
 Export with `python3 tools/macos_export.py --godot <path to Godot binary>` (after `python3 tools/fetch_addon.py` and `git rev-parse --short HEAD > godot/app/build_commit.txt`). The app lands in `build/macos/GDBLE Acceptance.app`.
