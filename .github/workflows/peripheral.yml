@@ -67,10 +67,14 @@ jobs:
           git -C "$RUNNER_TEMP/pico-sdk" submodule update --init --depth 1
           echo "PICO_SDK_PATH=$RUNNER_TEMP/pico-sdk" >> "$GITHUB_ENV"
       - name: Build
+        shell: bash
         run: |
           cmake -S peripheral/pico_w -B build/${{ matrix.board }} -DPICO_BOARD=${{ matrix.board }} 2>&1 | tee configure.log
           cmake --build build/${{ matrix.board }} 2>&1 | tee build.log
-          ! grep -n 'PyCryptodome required to calculate GATT Database Hash' configure.log build.log
+          if grep -n 'PyCryptodome required to calculate GATT Database Hash' configure.log build.log; then
+            echo "::error::GATT Database Hash needs pycryptodomex"
+            exit 1
+          fi
           cp build/${{ matrix.board }}/gdble_ref.uf2 gdble-ref-${{ matrix.board }}.uf2
       - uses: actions/upload-artifact@v4
         with:
