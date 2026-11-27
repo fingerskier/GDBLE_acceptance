@@ -1,3 +1,4 @@
 # Local git worktrees
 .worktrees/
 __pycache__/
+build/
