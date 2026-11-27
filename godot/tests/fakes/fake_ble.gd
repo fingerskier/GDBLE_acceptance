@@ -16,6 +16,15 @@ extends RefCounted
 ##   Device.disconnect_request() -> int makes the same request; BleClient uses it when present.
 ## - get_connected_devices() returns an Array of Device rather than of BleDevice.
 ##
+## Two rules of btleplug 0.12 (GDBLE's pin) are mirrored, from its strictest backend, CoreBluetooth:
+## - GATT needs discover_services on each link. btleplug knows a peripheral's characteristics only
+##   after discovery, and only until the link drops. Until then, read, write and subscribe fail
+##   with CHARACTERISTIC_NOT_FOUND, as GDBLE's lookup does.
+## - After any disconnect, local or remote, connecting again needs a new scan sighting (R-P3-12).
+##   CoreBluetooth forgets the peripheral and ignores a connect until a scan sees it again, so
+##   such a connect ends with TIMEOUT at GDBLE's deadline. BleClient.reconnect_device() scans
+##   first.
+##
 ## The Manager's _process replays, in order, every timed step due up to clock.now_ms(), so keep
 ## it in the tree, as GDBLE requires of a BluetoothManager.
 
@@ -139,6 +148,9 @@ class Manager extends Node:
 	var _core_initializing := false
 	## Discovery, deduplicated over the Manager's lifetime: normalized address -> DeviceInfo.
 	var _known := {}
+	## The peripherals CoreBluetooth knows now, by normalized address: a scan sighting adds one, any
+	## disconnect drops it, and connecting needs it (R-P3-12).
+	var _sighted := {}
 	var _sessions := {}
 	## The scan: {id, status, timeout_ms, stop}, or {} with none.
 	var _scan := {}
@@ -384,6 +396,7 @@ class Manager extends Node:
 		if not faults.get("absent", false):
 			for peripheral in peripherals:
 				if peripheral.is_advertising(_sim_ms):
+					_sighted[Wire.normalized_address(peripheral.address)] = true
 					_device_progress(peripheral.advertisement(faults.get("advert_missing_manufacturer", false)))
 		_schedule(ADVERTISING_INTERVAL_MS, _sighting.bind(id))
 
@@ -475,6 +488,10 @@ class Manager extends Node:
 		elif _peripheral_at(command.key) == null or not _known.has(command.key):
 			# btleplug only connects to a peripheral its adapter has discovered.
 			_schedule(CONNECT_MS, _fail_in_flight.bind(command.key, command.id, "DEVICE_NOT_FOUND", command.key))
+		elif not _sighted.has(command.key):
+			# CoreBluetooth forgot the peripheral at its last disconnect and ignores this connect,
+			# even if a scan sees it later, so GDBLE ends it at its deadline (R-P3-12).
+			_schedule(OPERATION_TIMEOUT_MS, _fail_in_flight.bind(command.key, command.id, "TIMEOUT", "connect"))
 		else:
 			command["deadline_ms"] = _sim_ms + OPERATION_TIMEOUT_MS
 			_schedule(CONNECT_MS, _try_connect.bind(command.key, command.id))
@@ -502,6 +519,7 @@ class Manager extends Node:
 		if session.peripheral != null and session.peripheral.is_linked_to(self):
 			session.peripheral.unlink()
 		session.peripheral = null
+		_sighted.erase(key)
 		_complete(command, null, {})
 
 	func _finish_discover(key: String, id: int) -> void:
@@ -513,9 +531,13 @@ class Manager extends Node:
 		var command := _in_flight(key, id)
 		if command.is_empty():
 			return
-		var peripheral: Peripheral = _sessions[key].peripheral
+		var session: Session = _sessions[key]
+		var peripheral: Peripheral = session.peripheral
 		var char_key := peripheral.char_key(command.service, command.characteristic)
-		if char_key.is_empty() or _omitted().has(char_key):
+		# GDBLE looks the characteristic up in btleplug's characteristics(), empty until this link's
+		# discovery. (An unsubscribe here is for an active pair, so its link was discovered.)
+		var undiscovered: bool = not session.discovered and command.operation != &"unsubscribe"
+		if undiscovered or char_key.is_empty() or _omitted().has(char_key):
 			var detail := "%s in service %s" % [command.characteristic, command.service]
 			_complete(command, null, {"code": "CHARACTERISTIC_NOT_FOUND", "detail": detail})
 			return
@@ -569,9 +591,13 @@ class Manager extends Node:
 			match command.operation:
 				&"connect":
 					session.state = Link.CONNECTED
+					session.discovered = false
 				&"disconnect":
 					session.state = Link.DISCONNECTED
 					session.subscriptions.clear()
+					session.discovered = false
+				&"discover_services":
+					session.discovered = true
 				&"subscribe":
 					if not session.subscriptions.has(pair):
 						session.subscriptions.append(pair)
@@ -596,6 +622,8 @@ class Manager extends Node:
 		session.peripheral = null
 		session.state = Link.DISCONNECTED
 		session.subscriptions.clear()
+		session.discovered = false
+		_sighted.erase(key)
 		var cancelled: Array[Dictionary] = []
 		if not session.in_flight.is_empty():
 			cancelled.append(session.in_flight)
@@ -1271,6 +1299,8 @@ class Peripheral extends RefCounted:
 ## One device in GDBLE's core (DeviceSession).
 class Session extends RefCounted:
 	var state: int = Link.DISCONNECTED
+	## Whether discover_services succeeded on the current link; GATT requests need it.
+	var discovered := false
 	var in_flight := {}
 	var pending: Array[Dictionary] = []
 	## Active subscriptions, [service_uuid, characteristic_uuid], in the order they were made.

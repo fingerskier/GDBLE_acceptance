@@ -173,6 +173,23 @@ func connect_device(address: String, timeout_s := CALL_TIMEOUT_S) -> Dictionary:
 	result.value = device
 	return result
 
+## The way to connect to `address` again after any disconnect, local or remote (R-P3-12).
+## btleplug's CoreBluetooth backend forgets a peripheral when it disconnects and ignores a connect
+## to it until a scan sees it again, so a plain connect_device() then ends with GDBLE's TIMEOUT.
+## This scans until it sees `address` (scan_until's 10 s window), stops the scan, then returns
+## connect_device(address, timeout_s). With no sighting, ok is false and error.code is
+## PERIPHERAL_NOT_FOUND; a scan that fails reports GDBLE's own error.
+func reconnect_device(address: String, timeout_s := CALL_TIMEOUT_S) -> Dictionary:
+	var target := _normalized(address)
+	var sighting: Dictionary = await scan_until(func(info: Dictionary) -> bool:
+		return _normalized(str(info.get("address", ""))) == target)
+	if sighting.ok:
+		return await connect_device(address, timeout_s)
+	if sighting.error.code == HARNESS_TIMEOUT or sighting.error.code == PERIPHERAL_NOT_FOUND:
+		var detail := "no sighting of %s while scanning" % address
+		return _result(sighting.id, false, sighting.phase, null, _harness_error(PERIPHERAL_NOT_FOUND, detail), sighting.event)
+	return sighting
+
 func discover(device, timeout_s := CALL_TIMEOUT_S) -> Dictionary:
 	watch(device)
 	var id: int = device.discover_services()

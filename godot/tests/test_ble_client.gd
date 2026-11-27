@@ -134,6 +134,106 @@ func test_notifications_routed_by_key() -> bool:
 	await _finish()
 	return true
 
+## btleplug knows a peripheral's characteristics only after discover_services, and only for that
+## link, so GDBLE's lookup fails before discovery and again on every new link.
+func test_gatt_needs_discovery_on_each_link() -> bool:
+	_start()
+	check((await client.initialize()).ok, "initialize")
+	check((await client.scan_until(_named(ProfileGen.NAME))).ok, "scan_until")
+	var connected: Dictionary = await client.connect_device(ADDRESS)
+	check(connected.ok, "connect_device: %s" % [connected])
+	var device = connected.value
+	var static_read := _uuids("rw/static_read")
+	var read_write := _uuids("rw/read_write")
+	var notify := _uuids("notify/notify")
+	var early: Dictionary = await client.read(device, static_read[0], static_read[1])
+	check(early.error.code == "CHARACTERISTIC_NOT_FOUND"
+		and early.error.message == "Characteristic not found: %s in service %s" % [static_read[1], static_read[0]],
+		"a read before discovery: %s" % [early.error])
+	var early_write: Dictionary = await client.write(device, read_write[0], read_write[1], PackedByteArray([1]), true)
+	check(early_write.error.code == "CHARACTERISTIC_NOT_FOUND", "a write before discovery: %s" % [early_write.error])
+	var early_subscribe: Dictionary = await client.subscribe(device, notify[0], notify[1])
+	check(early_subscribe.error.code == "CHARACTERISTIC_NOT_FOUND", "a subscribe before discovery: %s" % [early_subscribe.error])
+	var unsubscribed: Dictionary = await client.unsubscribe(device, notify[0], notify[1])
+	check(unsubscribed.ok and unsubscribed.value == "already_unsubscribed", "unsubscribing an inactive pair: %s" % [unsubscribed])
+	check((await client.discover(device)).ok, "discover")
+	var read: Dictionary = await client.read(device, static_read[0], static_read[1])
+	check(read.ok and read.value == ProfileGen.CHARS["rw/static_read"].value, "a read after discovery: %s" % [read])
+	check((await client.disconnect_device(device)).ok, "disconnect_device")
+	check((await client.reconnect_device(ADDRESS)).ok, "reconnect_device")
+	var stale: Dictionary = await client.read(device, static_read[0], static_read[1])
+	check(stale.error.code == "CHARACTERISTIC_NOT_FOUND", "a read on the new link before its discovery: %s" % [stale.error])
+	check((await client.discover(device)).ok, "discover again")
+	check((await client.read(device, static_read[0], static_read[1])).ok, "a read after the new discovery")
+	check(client.ledger.violations().is_empty(), "ledger: %s" % [client.ledger.violations()])
+	await _finish()
+	return true
+
+## R-P3-12: btleplug's CoreBluetooth backend forgets a peripheral at every disconnect and ignores a
+## connect to it until a scan sees it again, so GDBLE ends that connect at its own deadline.
+func test_connect_without_fresh_sighting_times_out() -> bool:
+	_start()
+	var device = await _connect()
+	check((await client.disconnect_device(device)).ok, "disconnect_device")
+	var started := clock.now_ms()
+	var attempt: Dictionary = await client.connect_device(ADDRESS)
+	var elapsed := clock.now_ms() - started
+	check(not attempt.ok and attempt.phase == &"failed" and attempt.error.code == "TIMEOUT" and attempt.error.retryable
+		and attempt.error.message == "Operation timed out: connect", "a connect without a fresh sighting: %s" % [attempt])
+	var deadline_ms := int(BleClient.GDBLE_DEADLINE_S * 1000.0)
+	check(elapsed >= deadline_ms and elapsed < deadline_ms + 2000, "it ended at GDBLE's deadline, after %d virtual ms" % elapsed)
+	check(not device.is_connected(), "the device stays disconnected")
+	await clock.sleep(2.0) # Anything more for that request would arrive now.
+	check(client.ledger.violations().is_empty(), "the connect has exactly one terminal event: %s" % [client.ledger.violations()])
+	await _finish()
+	return true
+
+func test_reconnect_device_after_local_disconnect() -> bool:
+	_start()
+	var device = await _connect()
+	check((await client.disconnect_device(device)).ok, "disconnect_device")
+	var again: Dictionary = await client.reconnect_device(ADDRESS)
+	check(again.ok and again.phase == &"succeeded" and again.value == device and device.is_connected(), "reconnect_device: %s" % [again])
+	var static_read := _uuids("rw/static_read")
+	var undiscovered: Dictionary = await client.read(device, static_read[0], static_read[1])
+	check(undiscovered.error.code == "CHARACTERISTIC_NOT_FOUND", "the new link needs discover first: %s" % [undiscovered.error])
+	check((await client.discover(device)).ok, "discover")
+	check((await client.read(device, static_read[0], static_read[1])).ok, "a read after discover")
+	check(client.ledger.violations().is_empty(), "ledger: %s" % [client.ledger.violations()])
+	await _finish()
+	return true
+
+## gdble's go_silent drops the link and stops advertising. reconnect_device finds nothing while
+## the peripheral is silent. A plain connect times out even though the silence ends while it
+## waits, because nothing saw the peripheral since the drop. reconnect_device then connects.
+func test_reconnect_device_after_remote_disconnect() -> bool:
+	_start()
+	var device = await _connect()
+	var remote := []
+	client.unsolicited.connect(func(event: Dictionary):
+		if event.operation == &"disconnect" and event.phase == &"received":
+			remote.append(event.data))
+	await _command("gdble_extras/gdble_control", PackedByteArray([ProfileGen.OPCODES.gdble.go_silent, 15, 0]))
+	var silenced := clock.now_ms()
+	for _frame in 300:
+		if not device.is_connected():
+			break
+		await tree.process_frame
+	check(not device.is_connected() and remote == ["remote"], "the peripheral dropped the link: %s" % [remote])
+	var silent: Dictionary = await client.reconnect_device(ADDRESS)
+	check(not silent.ok and silent.error.code == "PERIPHERAL_NOT_FOUND", "no sighting while silent: %s" % [silent.error])
+	var unseen: Dictionary = await client.connect_device(ADDRESS)
+	check(not unseen.ok and unseen.error.code == "TIMEOUT", "a plain connect after the remote drop: %s" % [unseen.error])
+	var again: Dictionary = await client.reconnect_device(ADDRESS)
+	check(again.ok and device.is_connected(), "reconnect_device once it advertises: %s" % [again])
+	check(clock.now_ms() - silenced >= 15000, "it connected only after the 15 s silence")
+	check((await client.discover(device)).ok, "discover")
+	var static_read := _uuids("rw/static_read")
+	check((await client.read(device, static_read[0], static_read[1])).ok, "a read after reconnecting")
+	check(client.ledger.violations().is_empty(), "ledger: %s" % [client.ledger.violations()])
+	await _finish()
+	return true
+
 ## Spec 7.4: a call waits longer than GDBLE's own 30 s deadline, so a stalled operation reports
 ## GDBLE's TIMEOUT before the harness gives up. scan_until's timeout is a discovery window instead.
 func test_call_timeouts_exceed_gdble_deadline() -> bool:
@@ -144,8 +244,8 @@ func test_call_timeouts_exceed_gdble_deadline() -> bool:
 	var defaults := {}
 	for method in client_script.get_script_method_list():
 		defaults[String(method.name)] = method.default_args
-	for method_name in ["initialize", "stop_scan", "connect_device", "discover", "read", "write", "subscribe",
-			"unsubscribe", "disconnect_device", "await_request"]:
+	for method_name in ["initialize", "stop_scan", "connect_device", "reconnect_device", "discover", "read", "write",
+			"subscribe", "unsubscribe", "disconnect_device", "await_request"]:
 		var values: Array = defaults.get(method_name, [])
 		check(not values.is_empty() and values[-1] == BleClient.CALL_TIMEOUT_S,
 			"%s() waits CALL_TIMEOUT_S by default; its default arguments are %s" % [method_name, values])
