@@ -2,7 +2,9 @@ import contextlib
 import hashlib
 import io
 import json
+import os
 import tempfile
+from unittest import mock
 import unittest
 from pathlib import Path
 
@@ -78,6 +80,10 @@ class LockTests(unittest.TestCase):
             f'source = "artifact"\n{repo}artifact = "a"\nsource_sha256 = "{SHA}"\n',
             f'source = "artifact"\n{repo}run_id = 1\nsource_sha256 = "{SHA}"\n',
             f'source = "commit"\n{repo}commit = "{COMMIT}"\nsource_sha256 = "zz"\n',
+            f'source = "commit"\nrepo = "--upload-pack=x"\ncommit = "{COMMIT}"\nsource_sha256 = "{SHA}"\n',
+            f'source = "commit"\nrepo = "http://github.com/o/r"\ncommit = "{COMMIT}"\nsource_sha256 = "{SHA}"\n',
+            f'source = "artifact"\n{repo}run_id = 1\nartifact = "--evil"\nsource_sha256 = "{SHA}"\n',
+            f'source = "artifact"\n{repo}run_id = 1\nartifact = "a b"\nsource_sha256 = "{SHA}"\n',
             f'source = "bogus"\n{repo}source_sha256 = "{SHA}"\n',
         ):
             with self.subTest(bad=bad), self.assertRaises(LockError):
@@ -124,6 +130,96 @@ class VerifyTests(unittest.TestCase):
         addon = build_addon(self.tmp / "a", release_ready=False)
         with self.assertRaisesRegex(AddonError, "release_ready"):
             verify_addon(addon, SHA)
+
+
+class HardeningTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.tmp = Path(self._tmp.name)
+
+    def test_directory_symlink_fails(self):
+        addon = build_addon(self.tmp / "a")
+        outside = self.tmp / "outside"
+        outside.mkdir()
+        (outside / "x.txt").write_text("x", encoding="utf-8")
+        os.symlink(outside, addon / "link")
+        with self.assertRaisesRegex(AddonError, "symlink"):
+            verify_addon(addon, SHA)
+
+    def test_file_symlink_fails_even_if_listed(self):
+        addon = build_addon(self.tmp / "a")
+        outside = self.tmp / "secret.txt"
+        outside.write_text("s", encoding="utf-8")
+        os.symlink(outside, addon / "leak.txt")
+        write_sums(addon)  # lists the link by its target's hash
+        with self.assertRaisesRegex(AddonError, "symlink"):
+            verify_addon(addon, SHA)
+
+    def test_nested_sha256sums_is_unlisted(self):
+        addon = build_addon(self.tmp / "a")
+        (addon / "android" / "SHA256SUMS").write_text("x", encoding="utf-8")
+        with self.assertRaisesRegex(AddonError, "android/SHA256SUMS"):
+            verify_addon(addon, SHA)
+
+    def _with_entry(self, name: str) -> Path:
+        addon = build_addon(self.tmp / "a")
+        sums = addon / "SHA256SUMS"
+        sums.write_text(sums.read_text(encoding="utf-8") + f"{sha(b'')}  {name}\n", encoding="utf-8")
+        return addon
+
+    def test_traversal_entry_fails(self):
+        with self.assertRaisesRegex(AddonError, "unsafe"):
+            verify_addon(self._with_entry("../outside.txt"), SHA)
+
+    def test_absolute_entry_fails(self):
+        with self.assertRaisesRegex(AddonError, "unsafe"):
+            verify_addon(self._with_entry("/etc/passwd"), SHA)
+
+    def test_build_info_not_object_fails(self):
+        addon = build_addon(self.tmp / "a")
+        (addon / "BUILD_INFO.json").write_text("[]", encoding="utf-8")
+        write_sums(addon)
+        with self.assertRaisesRegex(AddonError, "object"):
+            verify_addon(addon, SHA)
+
+    def test_unsafe_dest_refused(self):
+        src = build_addon(self.tmp / "src")
+        for dest in (Path("/"), Path.home(), Path(__file__).resolve().parents[2], Path(__file__).resolve().parents[3]):
+            with self.subTest(dest=dest):
+                self.assertEqual(quiet_main(["--path", str(src), "--dest", str(dest)]), 1)
+
+    def test_symlinked_and_shallow_dest_refused(self):
+        src = build_addon(self.tmp / "src")
+        real = self.tmp / "real"
+        real.mkdir()
+        link = self.tmp / "godot" / "addons" / "gdble"
+        link.parent.mkdir(parents=True)
+        os.symlink(real, link)
+        self.assertEqual(quiet_main(["--path", str(src), "--dest", str(link)]), 1)
+        self.assertEqual(os.listdir(real), [])
+        self.assertEqual(quiet_main(["--path", str(src), "--dest", "/gdble"]), 1)
+
+    def test_copy_failure_preserves_old_dest(self):
+        src = build_addon(self.tmp / "src")
+        dest = self.tmp / "godot" / "addons" / "gdble"
+        dest.mkdir(parents=True)
+        (dest / "keep.txt").write_text("k", encoding="utf-8")
+        with mock.patch("tools.fetch_addon.shutil.copytree", side_effect=OSError("disk full")):
+            self.assertEqual(quiet_main(["--path", str(src), "--dest", str(dest)]), 1)
+        self.assertEqual((dest / "keep.txt").read_text(encoding="utf-8"), "k")
+        self.assertEqual(sorted(os.listdir(dest.parent)), ["gdble"])
+
+    def test_artifact_nested_layouts(self):
+        for sub in ("addons/gdble", "gdble"):
+            with self.subTest(sub=sub):
+                def runner(cmd, **kw):
+                    build_addon(Path(cmd[cmd.index("-D") + 1]) / sub)
+
+                lock = AddonLock("artifact", "https://github.com/o/r", None, 1, "addon", SHA)
+                dest = self.tmp / sub.replace("/", "_") / "godot" / "addons" / "gdble"
+                fetch(lock, dest, runner=runner)
+                self.assertTrue((dest / "gdble.gdextension").is_file())
 
 
 class FetchTests(unittest.TestCase):
@@ -176,9 +272,9 @@ class FetchTests(unittest.TestCase):
 
         lock = AddonLock("commit", "https://github.com/o/r", COMMIT, None, None, SHA)
         dest = self.tmp / "godot" / "addons" / "gdble"
-        self.assertEqual(fetch(lock, dest, runner=runner), dest)
+        self.assertEqual(fetch(lock, dest, runner=runner), dest.resolve())
         self.assertEqual(calls[0][:4], ["git", "clone", "--filter=blob:none", "--no-checkout"])
-        self.assertEqual(calls[0][4], "https://github.com/o/r")
+        self.assertEqual(calls[0][4:6], ["--", "https://github.com/o/r"])
         self.assertEqual(calls[1][3:], ["sparse-checkout", "set", "addons/gdble"])
         self.assertEqual(calls[2][3:], ["checkout", COMMIT])
         pin = json.loads((self.tmp / "godot" / "app" / "pin.json").read_text(encoding="utf-8"))
