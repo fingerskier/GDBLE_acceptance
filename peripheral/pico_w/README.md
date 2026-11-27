@@ -23,9 +23,16 @@ btleplug's hardware suite and GDBLE's acceptance checks can run against it.
 - **An `arm-none-eabi` GCC toolchain**, either on `PATH` or named by `PICO_TOOLCHAIN_PATH`.
   Built and tested with Arm GNU Toolchain 15.3.Rel2.
 - CMake 3.13 or newer (tested with 4.5.1), `make` or Ninja, and Python 3, which runs BTstack's
-  `compile_gatt.py` during the build. To compute the GATT Database Hash, `compile_gatt.py`
-  needs PyCryptodome or an `openssl` that supports CMAC (tested with macOS's LibreSSL 3.3.6
-  and OpenSSL 4.1). Without either it prints a warning and uses a random hash.
+  `compile_gatt.py` during the build.
+- **`pycryptodomex`**, which `compile_gatt.py` imports to compute the GATT Database Hash:
+
+  ```sh
+  pip3 install pycryptodomex
+  ```
+
+  Without it, `compile_gatt.py` tries PyCryptodome (`pycryptodome`), then an `openssl` that
+  supports CMAC (macOS's LibreSSL 3.3.6 and OpenSSL 4.1 both work). With none of these it
+  prints a warning and uses a random hash.
 - Network access for the first build in each build directory. When no `picotool` is
   installed, pico-sdk downloads and builds one, with a CMake warning that says so. Set
   `PICOTOOL_FETCH_FROM_GIT_PATH` to a shared directory to build it only once.
