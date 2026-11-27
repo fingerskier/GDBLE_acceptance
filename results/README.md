@@ -16,6 +16,11 @@ Hand-recorded runs of the GDBLE acceptance rig. Automated runs write their own r
 
 `python3 tools/fetch_addon.py` writes `godot/app/pin.json` next to the installed addon. Its `commit` is the locked commit in commit mode, the workflow run's `headSha` (from `gh run view <run_id> --json headSha`) in artifact mode, and null for an unpinned `--path` install. P3's results take `addon.source_commit` from it.
 
+### Vendored debugger test
+
+- **Known-failing (pre-existing upstream):** on Godot 4.7.2, upstream's `_layouts` assertion fails: `SCRIPT ERROR: Assertion failed.` at `res://debugger/tests/debugger_test.gd:285` (`view.current_label.get_global_rect().end.x <= dimensions.x`). Upstream's own demo at `ecae959` fails it in the same way (line 282 there). Godot 4.2.2 passes it. Repro: `godot --headless --path godot --script res://debugger/tests/debugger_test.gd 2>&1 | grep -A1 'SCRIPT ERROR'` with Godot 4.7.2.
+- A failed `assert` only ends the awaited call, so the script still prints `GDBLE debugger test passed.` and exits 0. CI's debugger step therefore also fails on any `SCRIPT ERROR` in its log (`tools/check_script_errors.py`), except that one location on 4.7.2.
+
 ### macOS export
 
 Export with `python3 tools/macos_export.py --godot <path to Godot binary>`, after `python3 tools/fetch_addon.py`: the tool refuses to export without `godot/app/pin.json`, and it writes `godot/app/build_commit.txt` (`git rev-parse --short HEAD`) itself before exporting. The app lands in `build/macos/GDBLE Acceptance.app`.

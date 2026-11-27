@@ -10,7 +10,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 TOOLS = REPO_ROOT / "tools"
 SCRIPTS = (
     "gen_profile.py", "verify_btleplug_profile.py", "probe_peripheral.py",
-    "fetch_addon.py", "sync_explorer.py", "macos_export.py",
+    "fetch_addon.py", "sync_explorer.py", "macos_export.py", "check_script_errors.py",
 )
 
 # Runs a script as `python3 tools/<script> --help` would, then reports what its start-up code

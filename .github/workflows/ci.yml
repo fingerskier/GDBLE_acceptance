@@ -41,18 +41,31 @@ jobs:
           use-dotnet: false
       - name: Fetch the pinned addon
         run: python3 tools/fetch_addon.py
-      # An unparsable --script can exit 0 on Godot 4.7.2, so each step also
-      # requires its pass line (and no SCRIPT ERROR for our own harness).
+      # An unparsable --script can exit 0 on Godot 4.7.2, so each step requires its pass line.
+      # A failed assert inside an awaited call only ends that call, so a script can print its
+      # pass line after one: each step also fails on any SCRIPT ERROR in its log.
+      # tools/tests/test_check_script_errors.py runs these two scripts against fake logs.
       - name: Acceptance tests
         shell: bash
+        env:
+          GODOT_VERSION: ${{ matrix.godot }}
         run: |
-          godot --headless --path godot --script res://tests/run_tests.gd 2>&1 | tee "$RUNNER_TEMP/run_tests.log"
-          grep -q 'ACCEPTANCE TESTS PASSED' "$RUNNER_TEMP/run_tests.log"
-          if grep -q 'SCRIPT ERROR' "$RUNNER_TEMP/run_tests.log"; then
-            echo 'SCRIPT ERROR in acceptance tests'; exit 1
-          fi
+          log="$RUNNER_TEMP/run_tests.log"
+          godot --headless --path godot --script res://tests/run_tests.gd 2>&1 | tee "$log"
+          grep -qF 'ACCEPTANCE TESTS PASSED' "$log"
+          python3 tools/check_script_errors.py "$log"
       - name: Vendored debugger test
         shell: bash
+        env:
+          GODOT_VERSION: ${{ matrix.godot }}
         run: |
-          godot --headless --path godot --script res://debugger/tests/debugger_test.gd 2>&1 | tee "$RUNNER_TEMP/debugger_test.log"
-          grep -q 'GDBLE debugger test passed.' "$RUNNER_TEMP/debugger_test.log"
+          log="$RUNNER_TEMP/debugger_test.log"
+          godot --headless --path godot --script res://debugger/tests/debugger_test.gd 2>&1 | tee "$log"
+          grep -qF 'GDBLE debugger test passed.' "$log"
+          # Upstream's _layouts assertion fails on Godot 4.7.2 only: known-failing and
+          # pre-existing (see results/README.md). No other SCRIPT ERROR is allowed.
+          allow=()
+          if [ "$GODOT_VERSION" = "4.7.2" ]; then
+            allow=(--allow 'at: _layouts (res://debugger/tests/debugger_test.gd:285)')
+          fi
+          python3 tools/check_script_errors.py "${allow[@]}" "$log"
