@@ -126,6 +126,65 @@ Type `status` and press Enter to get one line with the current state:
 BTstack's own log output and its HCI packet dump are off. For debugging, add `WANT_HCI_DUMP=1`
 to the `target_compile_definitions` in `CMakeLists.txt`; those lines have no prefix.
 
+## Verify a flashed board
+
+`tools/probe_peripheral.py` connects to a flashed board over BLE and checks it against
+`profile/profile.toml`. It needs [bleak](https://github.com/hbldh/bleak), pinned in
+`tools/requirements-probe.txt`, so give it a virtual environment (`.venv*/` is git-ignored).
+From the repository root, with the board powered and advertising:
+
+```sh
+python3 -m venv .venv-probe
+.venv-probe/bin/pip install -r tools/requirements-probe.txt
+.venv-probe/bin/python tools/probe_peripheral.py --name btleplug-test
+.venv-probe/bin/python tools/probe_peripheral.py --name btleplug-test-2   # the second unit
+```
+
+On macOS the terminal needs Bluetooth permission (System Settings > Privacy & Security >
+Bluetooth); macOS asks the first time. `--timeout` (default 10 seconds) bounds the scan and the
+connection. A healthy board passes every step, and the probe exits 0:
+
+```text
+PASS advert
+PASS setup-reset
+PASS gatt
+PASS static read
+PASS counter increments
+PASS write/read round trip
+PASS long write
+PASS write without response
+PASS stream
+PASS indication
+PASS refused subscribe
+PASS error read
+PASS reset
+```
+
+A failed step prints `FAIL <step>: <reason>` instead, the other steps still run, and the probe
+exits 1. If no board with that name advertises within the timeout, it prints
+`FAIL advert: no device named ...` and stops; `FAIL connect: ...` means the connection itself
+failed. The steps:
+
+- `advert`: the name is one of the profile's two, the scan response lists the control service,
+  and the manufacturer data is `BB CC 01` for company `0xFFFF` (the default set).
+- `setup-reset`: btleplug `0x05`, for a known starting state.
+- `gatt`: every service and characteristic, with its properties. A standard service (DIS) may
+  serve more characteristics, and the secondary service may be missing from the top-level
+  list, as CoreBluetooth shows it only under the service that includes it.
+- `static read`: `0201` reads `01 02 03 04`.
+- `counter increments`: two reads of `0202` differ by one.
+- `write/read round trip`: `0205` reads back what was written.
+- `long write`: all 512 bytes of `0206`, written with a response, which takes Prepare Write
+  requests and an Execute Write, read back byte for byte.
+- `write without response`: ten writes to `0204` numbered 0 to 9, after which `0208` reads
+  `0a 00 09 00`.
+- `stream`: GDBLE `0x01` at 50 ms and 20 bytes for 3 seconds. The sequence numbers must have
+  no gaps, and the rate must be within 20% of one every 50 ms.
+- `indication`: an indication on `0302` arrives within 3 seconds of btleplug `0x01`.
+- `refused subscribe`: subscribing to `0304` fails.
+- `error read`: reading `0207` fails.
+- `reset`: after btleplug `0x05`, `0208` reads `00 00 00 00`.
+
 ## Behaviour
 
 The services, characteristics, properties, fixed values and opcodes are in
@@ -161,10 +220,15 @@ The services, characteristics, properties, fixed values and opcodes are in
     disconnected 500 ms later, after the write response has gone out. Advertising resumes
     `seconds` after the command.
 - **Long writes** (Prepare Write and Execute Write) work on `0101`, `0203`, `0205`, `0206` and
-  `gdble_control`. The segments must be for one characteristic and arrive in order; they are
-  reassembled and applied as one write on Execute, so `0206` grows the way a single write
-  would. A segment past the end of the value, or out of order, makes Execute fail with
-  Invalid Offset (`0x07`) and leaves the value unchanged.
+  `gdble_control`. The segments must be for one characteristic, and each must start where the
+  previous one ended. They are reassembled and applied as one write on Execute: `0206` grows
+  the way a single write would, and a control-point command runs once, at Execute.
+  - A segment that would end past the characteristic's maximum size (256 bytes for `0203` and
+    `0205`; 512 for `0206` and the two control points), or that leaves a gap or goes back,
+    makes Execute fail with Invalid Offset (`0x07`), and the value stays unchanged. Each
+    Prepare Write request still succeeds; the error answers the Execute Write request.
+  - Cancelling (Execute Write with flags `0x00`) or disconnecting drops the queued segments
+    and any error, so the next long write starts clean.
 - **ATT MTU.** Up to 247.
 
 ## btleplug compatibility gaps
