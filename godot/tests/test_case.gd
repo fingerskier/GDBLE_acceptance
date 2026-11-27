@@ -1,0 +1,13 @@
+class_name TestCase
+extends RefCounted
+## Base class for res://tests/test_*.gd. run_tests.gd awaits every test_* method on a fresh
+## instance. A test passes when it records no failures and ends with `return true`: a script
+## error part-way through a test makes it return false, so the runner fails it instead of
+## passing it silently. Declare tests `func test_name() -> bool:`.
+
+var failures := PackedStringArray()
+var tree: SceneTree = Engine.get_main_loop() as SceneTree
+
+func check(cond: bool, msg: String) -> void:
+	if not cond:
+		failures.append(msg)
