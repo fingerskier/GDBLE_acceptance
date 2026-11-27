@@ -1,0 +1,79 @@
+name: peripheral
+
+on:
+  push:
+    paths:
+      - 'profile/**'
+      - 'tools/**'
+      - 'peripheral/**'
+      - '.github/workflows/peripheral.yml'
+  pull_request:
+    paths:
+      - 'profile/**'
+      - 'tools/**'
+      - 'peripheral/**'
+      - '.github/workflows/peripheral.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  tools:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Unit tests
+        run: python3 -m unittest discover -s tools/tests -t .
+      - name: Generated files are current
+        run: python3 tools/gen_profile.py --check
+      - name: Profile matches btleplug
+        run: python3 tools/verify_btleplug_profile.py --fetch
+
+  host-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and run host tests
+        run: |
+          cmake -S peripheral/pico_w/tests -B build/host-tests
+          cmake --build build/host-tests
+          ctest --test-dir build/host-tests --output-on-failure
+
+  firmware:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        board: [pico_w, pico2_w]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake gcc-arm-none-eabi libnewlib-arm-none-eabi \
+            libstdc++-arm-none-eabi-newlib libusb-1.0-0-dev pkg-config
+      - name: Install pycryptodomex
+        # compile_gatt.py needs it for a deterministic GATT Database Hash.
+        run: pip install pycryptodomex
+      - name: Fetch pico-sdk 2.3.1
+        run: |
+          git clone --depth 1 --branch 2.3.1 https://github.com/raspberrypi/pico-sdk "$RUNNER_TEMP/pico-sdk"
+          git -C "$RUNNER_TEMP/pico-sdk" submodule update --init --depth 1
+          echo "PICO_SDK_PATH=$RUNNER_TEMP/pico-sdk" >> "$GITHUB_ENV"
+      - name: Build
+        run: |
+          cmake -S peripheral/pico_w -B build/${{ matrix.board }} -DPICO_BOARD=${{ matrix.board }} 2>&1 | tee configure.log
+          cmake --build build/${{ matrix.board }} 2>&1 | tee build.log
+          ! grep -n 'PyCryptodome required to calculate GATT Database Hash' configure.log build.log
+          cp build/${{ matrix.board }}/gdble_ref.uf2 gdble-ref-${{ matrix.board }}.uf2
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gdble-ref-${{ matrix.board }}.uf2
+          path: gdble-ref-${{ matrix.board }}.uf2
+          if-no-files-found: error
