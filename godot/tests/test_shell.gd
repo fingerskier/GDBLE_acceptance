@@ -5,6 +5,7 @@ const Shell = preload("res://app/main.tscn")
 const ExploreMode = preload("res://app/explore_mode.gd")
 const FakeManager = preload("res://tests/fakes/fake_manager.gd")
 const ADDRESS := "AA:BB:CC:DD:EE:01"
+const ADDRESSES: Array[String] = [ADDRESS, "AA:BB:CC:DD:EE:02", "AA:BB:CC:DD:EE:03"]
 
 ## Stands in for Checks and Results: owns a FakeManager, as the real Checks mode will own a
 ## BluetoothManager.
@@ -69,6 +70,14 @@ func test_rapid_switch_never_overlaps() -> bool:
 	check(FakeManager.live_count == 1, "one manager is alive after settling (live: %d)" % FakeManager.live_count)
 	return true
 
+func test_last_request_wins() -> bool:
+	var shell = _start_shell()
+	shell.switch_to(&"checks")
+	await shell.switch_to(&"explore")
+	check(shell.current is ExploreMode, "the newer request (Explore) won over the one in progress (Checks)")
+	check(built == [&"explore", &"explore"], "built %s; a busy shell must keep the newer request and skip the superseded one" % [built])
+	return true
+
 func test_teardown_is_bounded() -> bool:
 	var logs := []
 	var shell = _start_shell(func(fake):
@@ -91,17 +100,37 @@ func test_teardown_disconnects_devices() -> bool:
 	var fakes := []
 	var shell = _start_shell(func(fake):
 		fakes.append(fake)
-		fake.add_connected_device(ADDRESS))
+		fake.add_connected_device(ADDRESSES[0])
+		fake.add_connected_device(ADDRESSES[1]))
 	var calls: Array = fakes[0].calls
-	var device = fakes[0].get_connected_devices()[0]
+	var devices: Array = fakes[0].get_connected_devices()
 	var started := Time.get_ticks_msec()
 	await shell.switch_to(&"checks")
 	var elapsed := Time.get_ticks_msec() - started
-	check(not device.connected, "the connected device was disconnected")
-	check(elapsed < 1000, "the switch took %d ms; it should end once the device reports disconnected" % elapsed)
+	check(devices.size() == 2 and devices.all(func(device): return not device.connected), "both connected devices were disconnected")
+	check(elapsed < 1000, "the switch took %d ms; it should end once both devices report disconnected" % elapsed)
 	var stopped := calls.find("stop_scan")
-	var dropped := calls.find("disconnect " + ADDRESS)
-	check(stopped != -1 and dropped != -1 and stopped < dropped, "teardown stops the scan, then disconnects: %s" % [calls])
+	for address in [ADDRESSES[0], ADDRESSES[1]]:
+		var dropped := calls.find("disconnect " + address)
+		check(stopped != -1 and dropped > stopped, "teardown stops the scan, then disconnects %s: %s" % [address, calls])
+	return true
+
+func test_teardown_waits_for_every_device() -> bool:
+	var logs := []
+	var devices := []
+	var shell = _start_shell(func(fake):
+		logs.append(fake.calls)
+		for address in ADDRESSES:
+			devices.append(fake.add_connected_device(address))
+		devices[1].never_disconnect = true)
+	var started := Time.get_ticks_msec()
+	await shell.switch_to(&"checks")
+	var elapsed := Time.get_ticks_msec() - started
+	check(elapsed >= 2900 and elapsed < 3500, "the switch took %d ms; with one device stuck it should end at the 3 s timeout" % elapsed)
+	for address in ADDRESSES:
+		check(logs[0].has("disconnect " + address), "teardown asked %s to disconnect: %s" % [address, logs[0]])
+	check(not devices[0].connected and not devices[2].connected, "the other devices disconnected")
+	check(devices[1].connected, "the stuck device stayed connected, as configured")
 	return true
 
 func test_stuck_shutdown_is_bounded() -> bool:

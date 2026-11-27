@@ -83,6 +83,8 @@ class Device extends RefCounted:
 
 	var address := ""
 	var connected := false
+	## Like the manager's switch, for this device alone.
+	var never_disconnect := false
 	var _manager: WeakRef
 
 	func _init(owner: Node, device_address: String) -> void:
@@ -103,7 +105,7 @@ class Device extends RefCounted:
 		if manager == null:
 			return
 		manager.calls.append("disconnect " + address)
-		if manager.never_disconnect:
+		if manager.never_disconnect or never_disconnect:
 			return
 		connected = false
 		disconnected.emit()
