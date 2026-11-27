@@ -8,8 +8,9 @@ the presets' include_filter puts both files into the export.
 
 Godot 4.2.2 has no `application/additional_plist_content` export option, so its macOS export
 silently drops NSBluetoothAlwaysUsageDescription from Info.plist, and macOS (TCC) kills an app
-that touches Bluetooth without it. Godot 4.3 and later keep it. This tool exports, inserts the
-key (taken from the preset) only when it is missing, re-signs ad-hoc (which also drops the
+that touches Bluetooth without it. Godot 4.3 and later have the option (it is in the 4.3
+binary), and the 4.7.2 export keeps the key end to end. This tool exports, inserts the key
+(taken from the preset) only when it is missing, re-signs ad-hoc (which also drops the
 hardened runtime, whose library validation refuses the addon's ad-hoc dylib), verifies the
 signature, and re-checks the key.
 """
