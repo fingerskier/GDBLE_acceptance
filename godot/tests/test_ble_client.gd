@@ -1,0 +1,195 @@
+extends "res://tests/test_case.gd"
+## BleClient against FakeBle at time_scale 50: awaitable calls, a local rejection, a harness
+## timeout and notification routing. Each test frees its client and manager and checks that no
+## FakeBle manager outlives it, since run_tests.gd only knows FakeManager's count.
+
+const BleClient = preload("res://checks/ble_client.gd")
+const VirtualClock = preload("res://checks/virtual_clock.gd")
+const ProfileGen = preload("res://checks/profile_gen.gd")
+const FakeBle = preload("res://tests/fakes/fake_ble.gd")
+
+const ADDRESS := "AA:BB:CC:DD:EE:01"
+const TIME_SCALE := 50.0
+
+var clock: VirtualClock
+var manager: Node
+var client: BleClient
+
+func test_initialize_and_scan_until() -> bool:
+	_start()
+	var init: Dictionary = await client.initialize()
+	check(init.ok and init.phase == &"succeeded" and init.id > 0, "initialize: %s" % [init])
+	check(init.value is Dictionary and init.value.has("name"), "initialize's value is the adapter: %s" % [init.value])
+	var found: Dictionary = await client.scan_until(_named(ProfileGen.NAME))
+	check(found.ok and found.phase == &"progress" and found.id > 0, "scan_until: %s" % [found])
+	if found.ok:
+		check(found.value.name == ProfileGen.NAME and found.value.address == ADDRESS, "the match is the peripheral: %s" % [found.value])
+		check(found.value.kind == &"discovered", "a fresh manager first reports a discovery, not %s" % found.value.kind)
+	check(manager.stop_scan() == 0, "scan_until stopped its scan")
+	# With keep_scanning, stop_scan() ends the scan. Discovery is deduplicated for the manager's
+	# lifetime, so this time the same peripheral comes as an update.
+	var again: Dictionary = await client.scan_until(_named(ProfileGen.NAME), 10.0, 0.0, true)
+	check(again.ok and again.value.get("kind") == &"updated", "a second scan on the same manager: %s" % [again])
+	var stopped: Dictionary = await client.stop_scan()
+	check(stopped.ok and stopped.id == again.id and stopped.value == "stopped", "stop_scan: %s" % [stopped])
+	check(client.ledger.violations().is_empty(), "ledger: %s" % [client.ledger.violations()])
+	await _finish()
+	return true
+
+func test_connect_read_write_roundtrip() -> bool:
+	_start()
+	var device = await _connect()
+	var static_read := _uuids("rw/static_read")
+	var read: Dictionary = await client.read(device, static_read[0], static_read[1])
+	check(read.ok and read.value == ProfileGen.CHARS["rw/static_read"].value, "rw/static_read: %s" % [read])
+	var read_write := _uuids("rw/read_write")
+	var payload := PackedByteArray([0x10, 0x20, 0x30, 0x40, 0x50])
+	var write: Dictionary = await client.write(device, read_write[0], read_write[1], payload, true)
+	check(write.ok and write.value == null, "write rw/read_write: %s" % [write])
+	var back: Dictionary = await client.read(device, read_write[0], read_write[1])
+	check(back.ok and back.value == payload, "rw/read_write reads back what was written: %s" % [back])
+	var gone: Dictionary = await client.disconnect_device(device)
+	check(gone.ok and gone.value == null and not device.is_connected(), "disconnect_device: %s" % [gone])
+	check(client.ledger.violations().is_empty(), "ledger: %s" % [client.ledger.violations()])
+	await _finish()
+	return true
+
+func test_local_rejection_resolves() -> bool:
+	_start()
+	var device = await _connect()
+	var started := clock.now_ms()
+	var read: Dictionary = await client.read(device, ProfileGen.SERVICES.rw, "not-a-uuid", 5.0)
+	check(not read.ok and read.error.code == "INVALID_UUID", "a malformed UUID is GDBLE's INVALID_UUID: %s" % [read])
+	check(read.id > 0 and read.phase == &"failed", "the rejection is a terminal failure with its own ID: %s" % [read])
+	check(clock.now_ms() - started < 5000, "it resolved without waiting out the 5 s harness timeout")
+	check(device.is_connected(), "a rejected request does not alter connection state")
+	check(client.ledger.violations().is_empty(), "ledger: %s" % [client.ledger.violations()])
+	await _finish()
+	return true
+
+func test_harness_timeout() -> bool:
+	_start()
+	var device = await _connect()
+	var static_read := _uuids("rw/static_read")
+	manager.faults["drop_terminal"] = &"read"
+	var read: Dictionary = await client.read(device, static_read[0], static_read[1], 1.0)
+	check(not read.ok and read.error.code == "HARNESS_TIMEOUT", "a read with no terminal event: %s" % [read])
+	var violations := client.ledger.violations()
+	check(violations.size() == 1 and violations[0].begins_with("id %d (read, " % read.id)
+		and violations[0].ends_with(": 0 terminal events"), "the ledger names the missing terminal: %s" % [violations])
+	manager.faults.erase("drop_terminal")
+	var next: Dictionary = await client.read(device, static_read[0], static_read[1])
+	check(next.ok, "the device is still usable after a dropped terminal: %s" % [next])
+	await _finish()
+	return true
+
+func test_notifications_routed_by_key() -> bool:
+	_start()
+	var device = await _connect()
+	var notify := _uuids("notify/notify")
+	var stream := _uuids("gdble_extras/stream")
+	var dup := _uuids("gdble_extras/dup_notify")
+	for pair in [notify, stream]:
+		var subscribed: Dictionary = await client.subscribe(device, pair[0], pair[1])
+		check(subscribed.ok, "subscribe %s: %s" % [pair, subscribed])
+	var seen := []
+	client.value_received.connect(func(address: String, service: String, characteristic: String, data: PackedByteArray, t_ms: int):
+		seen.append({"address": address, "service": service, "characteristic": characteristic, "data": data, "t_ms": t_ms}))
+	# btleplug's start_notifications sends a counter byte on notify/notify every second; gdble's
+	# stream_start sends 20-byte samples every 50 ms, each starting with a u32 sequence number.
+	var opcodes: Dictionary = ProfileGen.OPCODES
+	await _command("control/control_point", PackedByteArray([opcodes.btleplug.start_notifications]))
+	await _command("gdble_extras/gdble_control", PackedByteArray([opcodes.gdble.stream_start, 50, 0, 20]))
+	var samples: Array = await client.collect(ADDRESS, stream[0], stream[1], 3.0)
+	check(samples.size() >= 40, "about 60 stream samples in 3 s, got %d" % samples.size())
+	var in_order := not samples.is_empty()
+	for index in samples.size():
+		var data: PackedByteArray = samples[index].data
+		in_order = in_order and data.size() == 20 and data.decode_u32(0) == samples[0].data.decode_u32(0) + index
+	check(in_order, "collect returns only the stream's samples, in sequence")
+	var on_notify := seen.filter(func(value): return value.characteristic == notify[1])
+	var on_stream := seen.filter(func(value): return value.characteristic == stream[1])
+	check(on_notify.size() >= 2 and on_notify.all(func(value): return value.service == notify[0] and value.data.size() == 1),
+		"value_received routes the counter bytes to notify/notify: %s" % [on_notify])
+	check(on_stream.size() == samples.size() and on_stream.all(func(value): return value.service == stream[0]),
+		"value_received routes the samples to the stream: %d of %d" % [on_stream.size(), samples.size()])
+	check(seen.all(func(value): return value.address == ADDRESS.to_lower()), "routes use GDBLE's normalized address")
+	await _command("control/control_point", PackedByteArray([opcodes.btleplug.stop_notifications]))
+	await _command("gdble_extras/gdble_control", PackedByteArray([opcodes.gdble.stream_stop]))
+	await clock.sleep(1.5)
+	# dup_notify shares notify/notify's characteristic UUID, so only the service tells them apart.
+	# An event for dup_notify must not reach notify/notify's collector; an event without a
+	# service goes to the one active subscription with its characteristic UUID.
+	seen.clear()
+	var crafted := func():
+		manager.ble_event.emit(_notification_event(dup[0], dup[1], PackedByteArray([0xAB])))
+		manager.ble_event.emit(_notification_event("", notify[1], PackedByteArray([0xCD])))
+	crafted.call_deferred()
+	var notify_samples: Array = await client.collect(ADDRESS, notify[0], notify[1], 1.0)
+	check(notify_samples.size() == 1 and notify_samples[0].data == PackedByteArray([0xCD]),
+		"notify/notify's collector gets the service-less value only: %s" % [notify_samples])
+	var routes := seen.map(func(value): return [value.service, value.characteristic, value.data])
+	check(routes == [[dup[0], dup[1], PackedByteArray([0xAB])], [notify[0], notify[1], PackedByteArray([0xCD])]],
+		"the dup_notify value keeps its service, and the service-less one takes notify/notify's: %s" % [routes])
+	await _finish()
+	return true
+
+## Builds a fresh rig: a clock at TIME_SCALE, one peripheral, a manager and a client.
+func _start() -> void:
+	check(FakeBle.Manager.live_count == 0, "a FakeBle manager from an earlier test is still alive (live: %d)" % FakeBle.Manager.live_count)
+	clock = VirtualClock.new()
+	clock.time_scale = TIME_SCALE
+	var peripheral := FakeBle.Peripheral.new(ProfileGen.NAME, ADDRESS, clock)
+	manager = FakeBle.Manager.new(clock, [peripheral])
+	tree.root.add_child(manager)
+	client = BleClient.new()
+	tree.root.add_child(client)
+	client.setup(manager, clock)
+
+## Frees the rig and checks that its manager is gone.
+func _finish() -> void:
+	client.queue_free()
+	manager.queue_free()
+	for _frame in 30:
+		if not is_instance_valid(manager) and not is_instance_valid(client):
+			break
+		await tree.process_frame
+	check(FakeBle.Manager.live_count == 0, "the FakeBle manager outlived the test (live: %d)" % FakeBle.Manager.live_count)
+
+## Initializes, finds the peripheral, connects and discovers. Returns the connected device, or
+## null after recording why.
+func _connect():
+	var init: Dictionary = await client.initialize()
+	check(init.ok, "initialize: %s" % [init])
+	var found: Dictionary = await client.scan_until(_named(ProfileGen.NAME))
+	check(found.ok, "scan_until: %s" % [found])
+	if not found.ok:
+		return null
+	var connected: Dictionary = await client.connect_device(found.value.address)
+	check(connected.ok and connected.value != null and connected.value.is_connected(), "connect_device: %s" % [connected])
+	if not connected.ok:
+		return null
+	var discovered: Dictionary = await client.discover(connected.value)
+	check(discovered.ok and discovered.value is Array and not discovered.value.is_empty(), "discover: %s" % [discovered])
+	return connected.value
+
+## Writes `data` with response to the control characteristic `key` of the connected device.
+func _command(key: String, data: PackedByteArray) -> void:
+	var device = manager.get_device(ADDRESS)
+	var pair := _uuids(key)
+	var written: Dictionary = await client.write(device, pair[0], pair[1], data, true)
+	check(written.ok, "write %s %s: %s" % [key, data, written])
+
+func _uuids(key: String) -> Array:
+	return [ProfileGen.CHARS[key].service, ProfileGen.CHARS[key].uuid]
+
+func _named(peripheral_name: String) -> Callable:
+	return func(info: Dictionary) -> bool: return info.get("name") == peripheral_name
+
+## A notification event in GDBLE's ble_event shape, for the peripheral.
+func _notification_event(service_uuid: String, characteristic_uuid: String, data: PackedByteArray) -> Dictionary:
+	return {
+		"operation": &"notification", "phase": &"received", "operation_id": 0, "terminal": false,
+		"device_address": ADDRESS.to_lower(), "service_uuid": service_uuid, "characteristic_uuid": characteristic_uuid,
+		"data": data, "error": {"code": "", "message": "", "retryable": false, "details": {}},
+	}
