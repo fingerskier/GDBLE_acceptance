@@ -501,6 +501,55 @@ class PinRollbackTests(unittest.TestCase):
                 install_local(src, dest)
         self._assert_old_state(dest, pin)
 
+    def test_interrupt_just_after_any_rename_restores_the_old_install(self):
+        """R-P2-29: SIGINT lands right after a rename returns, before the code that follows it."""
+        moves = ["addon to backup", "new addon to dest", "pin to backup", "new pin to pin.json"]
+        for number, move in enumerate(moves, 1):
+            with self.subTest(move), tempfile.TemporaryDirectory() as tmp_name:
+                tmp = Path(tmp_name).resolve()
+                src = build_addon(tmp / "src")
+                dest, pin = old_install(tmp)
+                real_rename = os.rename
+                calls = []
+
+                def rename_then_interrupt(source, target, *args, **kwargs):
+                    real_rename(source, target, *args, **kwargs)
+                    if len(calls) < number:
+                        calls.append(source)
+                        if len(calls) == number:
+                            raise KeyboardInterrupt
+
+                with mock.patch("tools.fetch_addon.os.rename", side_effect=rename_then_interrupt):
+                    with self.assertRaises(KeyboardInterrupt):
+                        install_local(src, dest)
+                self.assertEqual(len(calls), number, "the interrupt fired on the wrong rename")
+                self.assertEqual(tree_bytes(dest), {"gdble.gdextension": b"old\n"})
+                self.assertEqual(pin.read_text(encoding="utf-8"), '{"pinned": true, "commit": "old"}\n')
+                self.assertEqual(sorted(os.listdir(dest.parent)), ["gdble"])
+                self.assertEqual(sorted(os.listdir(pin.parent)), ["pin.json"])
+
+    def test_interrupted_rename_that_cannot_be_undone_keeps_the_old_install(self):
+        src = build_addon(self.tmp / "src")
+        dest, pin = old_install(self.tmp)
+        real_rename = os.rename
+        calls = []
+
+        def interrupt_then_block_undo(source, target, *args, **kwargs):
+            calls.append(source)
+            if len(calls) > 1 and Path(target) == dest:
+                raise OSError("dest is locked")
+            real_rename(source, target, *args, **kwargs)
+            if len(calls) == 1:
+                raise KeyboardInterrupt
+
+        with mock.patch("tools.fetch_addon.os.rename", side_effect=interrupt_then_block_undo):
+            with self.assertRaisesRegex(fetch_addon.RollbackError, "could not put back") as ctx:
+                install_local(src, dest)
+        kept = [p for p in dest.parent.iterdir() if p.name.startswith(".gdble-new-")]
+        self.assertEqual(len(kept), 1, "the old addon's backup must not be deleted")
+        self.assertEqual((kept[0] / "old" / "gdble.gdextension").read_bytes(), b"old\n")
+        self.assertIn(str(kept[0] / "old"), str(ctx.exception))
+
     def test_success_replaces_both_and_keeps_no_backup(self):
         src = build_addon(self.tmp / "src")
         dest, pin = old_install(self.tmp)

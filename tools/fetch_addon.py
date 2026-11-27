@@ -212,19 +212,29 @@ def _replace_together(moves: list[tuple[Path, Path, Path]]) -> None:
 
     Either every target is replaced or none is: on any failure, even an interrupt, the moves made
     so far are undone in reverse. The caller deletes the backups once this returns.
+
+    Each move is recorded before it is made, because an interrupt can arrive right after a rename
+    returns and before the next statement. The undo therefore asks the filesystem what moved: a
+    recorded move is undone only if its source is gone from where it started and present where it
+    went. Anything else is reported as stuck, so the caller keeps the directories that hold it.
     """
-    undo: list[tuple[Path, Path]] = []
+    undo: list[tuple[Path, Path]] = []  # (where the move put it, where it was before)
     try:
         for new, target, backup in moves:
             if os.path.lexists(target):
-                os.rename(target, backup)
                 undo.append((backup, target))
-            os.rename(new, target)
+                os.rename(target, backup)
             undo.append((target, new))
+            os.rename(new, target)
     except BaseException as error:
         stuck = []
         for moved, original in reversed(undo):
             try:
+                if not os.path.lexists(moved):
+                    continue  # this move never happened
+                if os.path.lexists(original):
+                    stuck.append(f"{original} is occupied, so {moved} stays where it is")
+                    continue
                 os.rename(moved, original)
             except OSError as undo_error:
                 stuck.append(f"{original} is at {moved} ({undo_error})")
