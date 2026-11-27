@@ -1,0 +1,58 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  tools:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Unit tests
+        run: python3 -m unittest discover -s tools/tests -t .
+      - name: Vendored explorer is in sync
+        run: python3 tools/sync_explorer.py --check
+      - name: Generated profile is in sync
+        run: python3 tools/gen_profile.py --check
+
+  godot-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        godot: ['4.2.2', '4.7.2']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: chickensoft-games/setup-godot@v2
+        with:
+          version: ${{ matrix.godot }}
+          use-dotnet: false
+      - name: Fetch the pinned addon
+        run: python3 tools/fetch_addon.py
+      # An unparsable --script can exit 0 on Godot 4.7.2, so each step also
+      # requires its pass line (and no SCRIPT ERROR for our own harness).
+      - name: Acceptance tests
+        shell: bash
+        run: |
+          godot --headless --path godot --script res://tests/run_tests.gd 2>&1 | tee "$RUNNER_TEMP/run_tests.log"
+          grep -q 'ACCEPTANCE TESTS PASSED' "$RUNNER_TEMP/run_tests.log"
+          if grep -q 'SCRIPT ERROR' "$RUNNER_TEMP/run_tests.log"; then
+            echo 'SCRIPT ERROR in acceptance tests'; exit 1
+          fi
+      - name: Vendored debugger test
+        shell: bash
+        run: |
+          godot --headless --path godot --script res://debugger/tests/debugger_test.gd 2>&1 | tee "$RUNNER_TEMP/debugger_test.log"
+          grep -q 'GDBLE debugger test passed.' "$RUNNER_TEMP/debugger_test.log"
