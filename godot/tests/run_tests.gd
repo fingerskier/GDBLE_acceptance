@@ -2,16 +2,19 @@ extends SceneTree
 ## Runs every test_* method of every res://tests/test_*.gd:
 ##   godot --headless --path godot --script res://tests/run_tests.gd
 ## Prints ACCEPTANCE TESTS PASSED and exits 0, or prints the failures and exits 1. A script that
-## fails to load, or has no tests, is a failure rather than a skip. Each test runs on a fresh
-## instance, and the nodes it leaves under root are freed before the next test, so no test
-## depends on another's state or on the order they run in. The whole run is limited to 60 s.
+## fails to load, or has no tests, is a failure rather than a skip, and so is a test the runner
+## could not run. Each test runs on a fresh instance, and the nodes it leaves under root are
+## freed before the next test, so no test depends on another's state or on the order they run
+## in. The whole run is limited to 60 s.
 
 const TestCase = preload("res://tests/test_case.gd")
 const TESTS_DIR := "res://tests"
 const TIMEOUT_S := 60.0
 
 var _failures := PackedStringArray()
+var _discovered := 0
 var _passed := 0
+var _failed := 0
 var _current := "loading tests"
 var _reported := false
 
@@ -36,30 +39,39 @@ func _run() -> void:
 		var methods := _test_methods(script)
 		if methods.is_empty():
 			_fail(file, PackedStringArray(["no test_* methods"]))
+		_discovered += methods.size()
 		for method in methods:
-			await _run_test(script, file, method)
+			_current = "%s::%s" % [file, method]
+			var before := _root_children()
+			var outcome = await _run_test(script, method)
+			await _free_leftovers(before)
 			if _reported:
 				return
+			if not (outcome is Dictionary):
+				outcome = {"problems": PackedStringArray(["the runner could not run it; see the error above"]), "ms": 0}
+			_record(outcome)
 	_report()
 
-func _run_test(script: Script, file: String, method: String) -> void:
-	_current = "%s::%s" % [file, method]
-	var before := {}
-	for node in root.get_children():
-		before[node] = true
+## Runs one test on a fresh instance and returns {problems, ms}. A script error in here makes it
+## return null instead, which _run reports as a failure of that test.
+func _run_test(script: Script, method: String):
 	var test_case = script.new()
+	if test_case == null:
+		return {"problems": PackedStringArray(["the test script could not be instantiated"]), "ms": 0}
 	var started := Time.get_ticks_msec()
 	var finished = await test_case.call(method)
-	var elapsed := Time.get_ticks_msec() - started
 	var problems: PackedStringArray = test_case.failures.duplicate()
 	if finished != true:
 		problems.append("did not finish: it hit a script error, or it does not end with `return true`")
-	await _free_leftovers(before)
-	if problems.is_empty():
+	return {"problems": problems, "ms": Time.get_ticks_msec() - started}
+
+func _record(outcome: Dictionary) -> void:
+	if outcome.problems.is_empty():
 		_passed += 1
-		print("PASS %s (%d ms)" % [_current, elapsed])
+		print("PASS %s (%d ms)" % [_current, outcome.ms])
 	else:
-		_fail(_current, problems)
+		_failed += 1
+		_fail(_current, outcome.problems)
 
 ## Files named test_*.gd, except the TestCase base class itself.
 func _test_scripts() -> PackedStringArray:
@@ -87,6 +99,12 @@ func _test_methods(script: Script) -> PackedStringArray:
 			methods.append(method_name)
 	return methods
 
+func _root_children() -> Dictionary:
+	var nodes := {}
+	for node in root.get_children():
+		nodes[node] = true
+	return nodes
+
 func _free_leftovers(before: Dictionary) -> void:
 	var leftovers := root.get_children().filter(func(node): return not before.has(node))
 	for node in leftovers:
@@ -103,11 +121,17 @@ func _fail(where: String, problems: PackedStringArray) -> void:
 		_failures.append("%s: %s" % [where, problem])
 
 func _on_timeout() -> void:
+	if _reported:
+		return
 	_failures.append("%s: timed out; the whole run is limited to %d s" % [_current, TIMEOUT_S])
 	_report()
 
 func _report() -> void:
 	_reported = true
+	# Backstop: every discovered test must have passed or failed.
+	var unreported := _discovered - _passed - _failed
+	if unreported > 0:
+		_failures.append("%d of %d tests reported no result" % [unreported, _discovered])
 	if _failures.is_empty():
 		print("%d tests passed" % _passed)
 		print("ACCEPTANCE TESTS PASSED")
