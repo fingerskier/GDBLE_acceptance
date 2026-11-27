@@ -23,10 +23,10 @@
 
 #define LOG(fmt, ...) printf("[gdble-ref] " fmt "\n", ##__VA_ARGS__)
 
-/* The advertised and GAP device name: CMake's GDBLE_REF_NAME if set (the second unit uses
- * the profile's second name), else the profile's name. PICO_BOARD comes from the SDK. The
- * default advertising data is flags (3 bytes) + name (2 + n) + appearance (4) + TX power (3),
- * at most 31 bytes. */
+/* The advertised and GAP device name: CMake's GDBLE_REF_NAME if set (the second unit is
+ * built with the profile's second_name, btleplug-test-2), else the profile's name. PICO_BOARD
+ * comes from the SDK. The default advertising data is flags (3 bytes) + name (2 + n) +
+ * appearance (4) + TX power (3), at most 31 bytes. */
 #ifndef GDBLE_REF_NAME
 #define GDBLE_REF_NAME PROFILE_NAME
 #endif

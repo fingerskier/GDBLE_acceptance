@@ -102,8 +102,8 @@ typedef void (*ps_prep_apply_t)(void *ctx, uint16_t handle, uint16_t offset, con
 
 /* Empties the queue and drops its error: a cancel, a disconnect. */
 void    ps_prep_reset(ps_prep_t *q);
-/* Queues one segment for `handle` (not 0), whose value holds at most `cap` bytes (at most
- * PS_LONG_MAX). Returns PS_ATT_ERR_PREPARE_QUEUE_FULL for a second attribute, which is
+/* Queues one segment for `handle` (not 0), whose value holds at most `cap` bytes (clamped
+ * to PS_LONG_MAX). Returns PS_ATT_ERR_PREPARE_QUEUE_FULL for a second attribute, which is
  * refused at once, and otherwise 0. A segment that leaves a gap, goes back, or ends past
  * `cap` is dropped, and the transaction fails at Execute with PS_ATT_ERR_INVALID_OFFSET. */
 uint8_t ps_prep_queue(ps_prep_t *q, uint16_t handle, uint16_t cap, uint16_t offset,
