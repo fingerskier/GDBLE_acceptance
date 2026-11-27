@@ -16,6 +16,12 @@ Hand-recorded runs of the GDBLE acceptance rig. Automated runs write their own r
 
 `python3 tools/fetch_addon.py` writes `godot/app/pin.json` next to the installed addon. Its `commit` is the locked commit in commit mode, the workflow run's `headSha` (from `gh run view <run_id> --json headSha`) in artifact mode, and null for an unpinned `--path` install. P3's results take `addon.source_commit` from it.
 
+### Mode switches
+
+- A tab switch tears the old mode down before it builds the next one: `AppMode.shutdown()` stops scanning and waits up to 3 s for connected devices to report `disconnected`, then the shell frees the mode.
+- Freeing a real GDBLE `BluetoothManager` joins its core worker thread inside the engine's free, on the main thread, so **the UI can stall for up to that join time**. GDBLE bounds the join at 2.1 s: a 2 s cleanup budget (`CoreOptions.shutdown_timeout`) plus 0.1 s to stop its async runtime (fork source at `ecae959`). An idle manager frees in about 0.1 ms.
+- The shell's `teardown_limit_s` (6 s) budgets both: the worst case is 3 s + 2.1 s.
+
 ### Vendored debugger test
 
 - **Known-failing (pre-existing upstream):** on Godot 4.7.2, upstream's `_layouts` assertion fails: `SCRIPT ERROR: Assertion failed.` at `res://debugger/tests/debugger_test.gd:285` (`view.current_label.get_global_rect().end.x <= dimensions.x`). Upstream's own demo at `ecae959` fails it in the same way (line 282 there). Godot 4.2.2 passes it. Repro: `godot --headless --path godot --script res://debugger/tests/debugger_test.gd 2>&1 | grep -A1 'SCRIPT ERROR'` with Godot 4.7.2.

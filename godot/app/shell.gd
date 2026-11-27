@@ -2,7 +2,11 @@ class_name AppShell
 extends Control
 ## The app's main scene: a tab bar over exactly one AppMode. A switch shuts the current mode
 ## down and waits until it is freed before it builds the next one, so at most one mode, and so
-## one BluetoothManager, is alive at a time. Both waits are bounded by teardown_limit_s.
+## one BluetoothManager, is alive at a time. The whole teardown is bounded by teardown_limit_s.
+##
+## Freeing a real GDBLE BluetoothManager joins its core worker thread, on the main thread, inside
+## the engine's free: the UI stalls until the join returns, up to NATIVE_FREE_S, and no timer can
+## cut it short.
 
 signal mode_changed(name: StringName)
 signal _settled
@@ -13,15 +17,24 @@ const PlaceholderMode = preload("res://app/placeholder_mode.gd")
 const Locale = preload("res://app/locale.gd")
 const MODES: Array[StringName] = [&"explore", &"checks", &"results"]
 const TITLES: Array[String] = ["Explore", "Checks", "Results"]
+## The longest that freeing a mode's BluetoothManager can block, in seconds. GDBLE (fork source
+## at ecae959) bounds the worker join that its PREDELETE runs: 2 s for the core's cleanup
+## (CoreOptions.shutdown_timeout, src/core.rs) and 0.1 s to stop its async runtime
+## (src/core/client.rs). An idle manager frees in about 0.1 ms.
+const NATIVE_FREE_S := 2.1
 
 ## The running mode, or null while a switch is in progress.
 var current: AppMode
 ## func(mode_name: StringName) -> AppMode. Replace it before the shell enters the tree to use
 ## other modes (tests inject fakes).
 var mode_factory: Callable
-## Seconds the shell waits for a mode's shutdown(), and then for its free, before it logs an
-## error and moves on. AppMode.shutdown() ends within 3 s, so only a broken override reaches it.
-var teardown_limit_s := 5.0
+## The budget for one teardown, in seconds: the old mode's shutdown(), then its free. The default
+## covers a real mode's worst case, 5.1 s, with margin: AppMode.shutdown() waits up to 3 s for its
+## devices to disconnect, then the free may block for NATIVE_FREE_S. shutdown() may use all of it
+## but NATIVE_FREE_S, which stays reserved for the free, so a broken override that never returns
+## still leaves the free its time. A mode that overruns its share is logged and the switch goes
+## on. Keep it at least 3 s + NATIVE_FREE_S, or the shell cuts AppMode's own wait short.
+var teardown_limit_s := 6.0
 var tabs: TabBar
 var _content: Control
 var _current_name: StringName = &""
@@ -70,20 +83,22 @@ func _stop_current() -> void:
 	var title: String = TITLES[MODES.find(_current_name)]
 	current = null
 	_current_name = &""
+	var deadline := Time.get_ticks_msec() + int(teardown_limit_s * 1000.0)
+	var shutdown_limit_s := maxf(teardown_limit_s - NATIVE_FREE_S, 0.0)
 	var stopped := AppMode.Countdown.new(1)
-	get_tree().create_timer(teardown_limit_s).timeout.connect(stopped.expire)
+	get_tree().create_timer(shutdown_limit_s).timeout.connect(stopped.expire)
 	_race_shutdown(old, stopped)
 	if not stopped.done:
 		await stopped.finished
 	if stopped.expired:
-		push_error("%s mode did not shut down within %s s; freeing it anyway." % [title, teardown_limit_s])
+		push_error("%s mode did not shut down within %s s; freeing it anyway." % [title, shutdown_limit_s])
 	old.queue_free()
 	# Wait for the free itself, not just one frame: a frame can begin before the deletion queue
-	# is flushed, and the old manager must be gone before the next mode creates its own.
-	var deadline := Time.get_ticks_msec() + int(teardown_limit_s * 1000.0)
+	# is flushed, and the old manager must be gone before the next mode creates its own. A
+	# native manager's worker join happens inside that free, so this loop resumes after it.
 	while is_instance_valid(old):
 		if Time.get_ticks_msec() >= deadline:
-			push_error("%s mode was not freed within %s s; starting the next mode anyway." % [title, teardown_limit_s])
+			push_error("%s mode was not freed within the %s s teardown limit; starting the next mode anyway." % [title, teardown_limit_s])
 			return
 		await get_tree().process_frame
 

@@ -2,6 +2,7 @@ extends "res://tests/test_case.gd"
 ## The shell keeps exactly one mode, and so one BluetoothManager, alive at a time.
 
 const Shell = preload("res://app/main.tscn")
+const ShellScript = preload("res://app/shell.gd")
 const ExploreMode = preload("res://app/explore_mode.gd")
 const FakeManager = preload("res://tests/fakes/fake_manager.gd")
 const ADDRESS := "AA:BB:CC:DD:EE:01"
@@ -88,12 +89,38 @@ func test_teardown_is_bounded() -> bool:
 	var started := Time.get_ticks_msec()
 	await shell.switch_to(&"checks")
 	var elapsed := Time.get_ticks_msec() - started
-	check(elapsed < 3500, "the switch took %d ms; the bound is 3.5 s" % elapsed)
+	check(elapsed < 3500, "the switch took %d ms; AppMode.shutdown() gives up after 3 s" % elapsed)
 	check(elapsed >= 2900, "the switch took %d ms; it should wait about 3 s for the device" % elapsed)
 	check(logs[0].has("disconnect " + ADDRESS), "teardown asked the stuck device to disconnect: %s" % [logs[0]])
 	check(not is_instance_valid(manager), "the stuck manager was freed")
 	check(shell.current is FakeChecksMode, "current is the Checks mode")
 	check(FakeManager.live_count == 1, "one manager is alive after the switch (live: %d)" % FakeManager.live_count)
+	return true
+
+func test_slow_native_free_fits_the_teardown_budget() -> bool:
+	# The worst case of a real mode: a device that never reports `disconnected` (the 3 s wait in
+	# AppMode.shutdown()), then a manager whose free blocks the main thread as long as GDBLE lets
+	# a BluetoothManager's worker join take.
+	var shell = _start_shell(func(fake):
+		fake.never_disconnect = true
+		fake.add_connected_device(ADDRESS)
+		fake.free_delay_ms = int(ShellScript.NATIVE_FREE_S * 1000.0))
+	var samples := []
+	var on_frame := func(): samples.append(FakeManager.live_count)
+	var on_node := func(_node): samples.append(FakeManager.live_count)
+	tree.process_frame.connect(on_frame)
+	tree.node_added.connect(on_node)
+	var started := Time.get_ticks_msec()
+	await shell.switch_to(&"checks")
+	var elapsed := Time.get_ticks_msec() - started
+	tree.process_frame.disconnect(on_frame)
+	tree.node_added.disconnect(on_node)
+	var budget_ms := int(shell.teardown_limit_s * 1000.0)
+	check(shell.current is FakeChecksMode, "the switch completed, to Checks")
+	check(not samples.is_empty() and samples.max() <= 1, "managers alive at once, per sample: %s" % [samples])
+	check(FakeManager.live_count == 1, "one manager is alive after the switch (live: %d)" % FakeManager.live_count)
+	check(elapsed >= 3000 + int(ShellScript.NATIVE_FREE_S * 1000.0) - 100, "the switch took %d ms; the test needs the full disconnect wait and the slow free" % elapsed)
+	check(elapsed < budget_ms, "the switch took %d ms; the documented teardown budget is %d ms" % [elapsed, budget_ms])
 	return true
 
 func test_teardown_disconnects_devices() -> bool:
@@ -137,13 +164,14 @@ func test_stuck_shutdown_is_bounded() -> bool:
 	var shell = _start_shell(Callable(), func(): return StuckMode.new())
 	var stuck = shell.current
 	check(stuck is StuckMode, "the shell starts in the stuck mode")
-	shell.teardown_limit_s = 0.5
+	# shutdown() gets the teardown limit minus the time reserved for a native free: 0.5 s here.
+	shell.teardown_limit_s = ShellScript.NATIVE_FREE_S + 0.5
 	var started := Time.get_ticks_msec()
 	Engine.print_error_messages = false # The shell's error about the stuck mode is expected here.
 	await shell.switch_to(&"checks")
 	Engine.print_error_messages = true
 	var elapsed := Time.get_ticks_msec() - started
-	check(elapsed >= 450 and elapsed < 1500, "the switch took %d ms; the shell's limit is 0.5 s" % elapsed)
+	check(elapsed >= 450 and elapsed < 1500, "the switch took %d ms; the shutdown's share of the limit is 0.5 s" % elapsed)
 	check(not is_instance_valid(stuck), "the stuck mode was freed anyway")
 	check(shell.current is FakeChecksMode, "the switch went on to Checks")
 	check(FakeManager.live_count == 1, "one manager is alive after the switch (live: %d)" % FakeManager.live_count)

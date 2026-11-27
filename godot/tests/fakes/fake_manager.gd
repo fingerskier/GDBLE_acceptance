@@ -1,16 +1,21 @@
 extends Node
 ## Test double for GDBLE's BluetoothManager, with the calls the vendored explorer and the shell
-## make. live_count counts the instances in the scene tree, so tests can prove that two modes'
-## managers never coexist. Devices model the shell's teardown surface: `disconnected` and a
-## zero-argument disconnect().
+## make. live_count counts the live instances, so tests can prove that two modes' managers never
+## coexist. Devices model the shell's teardown surface: `disconnected` and a zero-argument
+## disconnect().
 
 signal ble_event(event: Dictionary)
 
-## Instances currently in the scene tree, across every test.
+## Instances alive now, across every test: counted from construction until destruction has
+## finished, as a real BluetoothManager's core worker runs from its constructor until freeing
+## the manager has joined it.
 static var live_count := 0
 
 ## When true, devices accept disconnect() but never report `disconnected`.
 var never_disconnect := false
+## Milliseconds that freeing this manager blocks the main thread, as freeing a real
+## BluetoothManager does while it joins its core worker.
+var free_delay_ms := 0
 ## Calls on this manager and its devices, in order. Keep a reference to read it after the
 ## manager is freed.
 var calls: Array[String] = []
@@ -19,11 +24,14 @@ var _devices := {}
 var _last_id := 0
 var _scan_id := 0
 
-func _enter_tree() -> void:
+func _init() -> void:
 	live_count += 1
 
-func _exit_tree() -> void:
-	live_count -= 1
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_PREDELETE:
+		if free_delay_ms > 0:
+			OS.delay_msec(free_delay_ms)
+		live_count -= 1
 
 func initialize() -> int:
 	calls.append("initialize")
