@@ -195,6 +195,20 @@ def render_gdscript(profile: Profile) -> str:
     out += [
         "}",
         "",
+        "# false for a secondary service, which Apple stacks list only under the service including it.",
+        "const SERVICE_PRIMARY: Dictionary = {",
+    ]
+    out += [f"\t{_s(s.key)}: {'true' if s.primary else 'false'}," for s in profile.services]
+    out += [
+        "}",
+        "",
+        '# "btleplug", "gdble" or "standard"; a standard service may serve more characteristics than listed.',
+        "const SERVICE_ORIGIN: Dictionary = {",
+    ]
+    out += [f"\t{_s(s.key)}: {_s(s.origin)}," for s in profile.services]
+    out += [
+        "}",
+        "",
         "# Packed arrays are not constant expressions in GDScript, so these are static vars.",
         "static var CHARS: Dictionary = {",
     ]

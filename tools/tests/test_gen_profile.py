@@ -175,6 +175,26 @@ class GenProfileTest(unittest.TestCase):
         block = text.split('"gdble_extras/dup_notify"', 1)[1].split("}", 1)[0]
         self.assertIn('"uuid": "00000301-b5a3-f393-e0a9-e50e24dcca9e"', block)
 
+    def test_gdscript_service_primary_and_origin(self):
+        # P3 needs these for rulings R16 (a secondary service may be absent) and R2 (a
+        # standard service may serve more characteristics than the profile lists).
+        text = render_gdscript(self.profile)
+
+        def block(name: str) -> list[str]:
+            body = text.split(f"const {name}: Dictionary = {{\n", 1)[1].split("\n}\n", 1)[0]
+            return body.splitlines()
+
+        self.assertEqual(
+            block("SERVICE_PRIMARY"),
+            [f'\t"{s.key}": {"true" if s.primary else "false"},' for s in self.profile.services],
+        )
+        self.assertEqual(block("SERVICE_ORIGIN"), [f'\t"{s.key}": "{s.origin}",' for s in self.profile.services])
+        self.assertIn('\t"included": false,', block("SERVICE_PRIMARY"))
+        self.assertIn('\t"control": true,', block("SERVICE_PRIMARY"))
+        self.assertIn('\t"dis": "standard",', block("SERVICE_ORIGIN"))
+        self.assertIn('\t"gdble_extras": "gdble",', block("SERVICE_ORIGIN"))
+        self.assertIn('\t"descriptor": "btleplug",', block("SERVICE_ORIGIN"))
+
     def test_check_mode(self):
         for rel in GENERATED:
             with self.subTest(rel=str(rel)), tempfile.TemporaryDirectory() as tmp:

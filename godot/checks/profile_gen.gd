@@ -15,6 +15,28 @@ const SERVICES: Dictionary = {
 	"dis": "0000180a-0000-1000-8000-00805f9b34fb",
 }
 
+# false for a secondary service, which Apple stacks list only under the service including it.
+const SERVICE_PRIMARY: Dictionary = {
+	"control": true,
+	"rw": true,
+	"notify": true,
+	"included": false,
+	"descriptor": true,
+	"gdble_extras": true,
+	"dis": true,
+}
+
+# "btleplug", "gdble" or "standard"; a standard service may serve more characteristics than listed.
+const SERVICE_ORIGIN: Dictionary = {
+	"control": "btleplug",
+	"rw": "btleplug",
+	"notify": "btleplug",
+	"included": "btleplug",
+	"descriptor": "btleplug",
+	"gdble_extras": "gdble",
+	"dis": "standard",
+}
+
 # Packed arrays are not constant expressions in GDScript, so these are static vars.
 static var CHARS: Dictionary = {
 	"control/control_point": {
