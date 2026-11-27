@@ -53,7 +53,7 @@ const EN := {
 	"适配器": "Adapter",
 	"设备": "Devices",
 	"附近设备": "Nearby devices",
-	"秒": " s",
+	"秒": "s",
 	"筛选名称或地址": "Filter by name or address",
 	"连接设备": "Connect device",
 	"RSSI 未知": "RSSI unknown",

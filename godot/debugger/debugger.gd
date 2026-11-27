@@ -23,9 +23,11 @@ var _dirty := true
 
 func _ready() -> void:
 	I18n.install()
-	# The engine sets the window title before this scene exists, so translate it here.
-	# An app embedding the debugger (current scene is not this node) keeps its own title.
-	if get_tree().current_scene == null or get_tree().current_scene == self:
+	# The engine sets the window title before this scene exists, so translate it here, but only
+	# when the debugger owns the window: it is the current scene or, in a tree without one (a
+	# script-run test), a direct child of the root. An app embedding it keeps its own title.
+	var tree := get_tree()
+	if tree.current_scene == self or (tree.current_scene == null and get_parent() == tree.root):
 		get_window().title = tr("GDBLE 调试工具")
 	if OS.get_name() == "Android":
 		# Keep controls close to density-independent pixels on high-DPI phones.

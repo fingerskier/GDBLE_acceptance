@@ -342,3 +342,22 @@ func _english_check() -> void:
 	english_view.queue_free()
 	english_controller.queue_free()
 	TranslationServer.set_locale("zh")
+	await _embedded_title_check()
+
+func _embedded_title_check() -> void:
+	# The debugger above set the title because it owned the window. An app that embeds it under
+	# its own node keeps its title, even in a tree without a current scene.
+	assert(current_scene == null)
+	root.title = "Embedding app"
+	var host := Control.new()
+	root.add_child(host)
+	var embedded_controller = Controller.new()
+	host.add_child(embedded_controller)
+	embedded_controller.configure(Fakes.Manager.new(), false, func(device): return device)
+	var embedded_view = load("res://node_2d.tscn").instantiate()
+	embedded_view.controller = embedded_controller
+	host.add_child(embedded_view)
+	await process_frame
+	assert(root.title == "Embedding app")
+	host.queue_free()
+	await process_frame
