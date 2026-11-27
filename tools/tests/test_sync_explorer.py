@@ -70,6 +70,19 @@ class SyncExplorerTest(unittest.TestCase):
         self.assertIn("extra: godot/debugger/extra.gd", problems)
         self.assertIn("missing: godot/debugger/tests/t.gd", problems)
 
+    def test_check_ignores_godot_generated_sidecars(self):
+        sync_explorer.sync(self.src, self.commit, self.dest)
+        (self.dest / "godot/debugger/a.gd.uid").write_text("uid://abc\n")
+        (self.dest / "godot/debugger/tests/t.gd.uid").write_text("uid://def\n")
+        (self.dest / "godot/debugger/icon.svg.import").write_text("[remap]\n")
+        self.assertEqual(sync_explorer.check(self.dest), [])
+
+    def test_check_still_reports_non_sidecar_extras(self):
+        sync_explorer.sync(self.src, self.commit, self.dest)
+        (self.dest / "godot/debugger/a.gd.uid").write_text("uid://abc\n")
+        (self.dest / "godot/debugger/stray.gd").write_text("x\n")
+        self.assertEqual(sync_explorer.check(self.dest), ["extra: godot/debugger/stray.gd"])
+
 
 if __name__ == "__main__":
     unittest.main()

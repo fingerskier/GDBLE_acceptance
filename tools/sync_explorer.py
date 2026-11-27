@@ -111,6 +111,10 @@ def sync(src_repo: Path, commit: str, dest_root: Path) -> list[str]:
     return sorted(hashes)
 
 
+# Godot 4.4+ writes these next to scripts and resources on import; they are not vendored content.
+GENERATED_SUFFIXES = {".uid", ".import"}
+
+
 def check(dest_root: Path) -> list[str]:
     """Problems found comparing disk to VENDORED.md; empty means clean."""
     dest_root = Path(dest_root)
@@ -135,7 +139,7 @@ def check(dest_root: Path) -> list[str]:
     if root.is_dir():
         for path in sorted(p for p in root.rglob("*") if p.is_file() or p.is_symlink()):
             rel = path.relative_to(dest_root).as_posix()
-            if rel not in expected:
+            if rel not in expected and path.suffix not in GENERATED_SUFFIXES:
                 problems.append(f"extra: {rel}")
     return problems
 
