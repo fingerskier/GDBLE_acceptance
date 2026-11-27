@@ -1,16 +1,27 @@
 """Fetch the pinned GDBLE addon, verify its hashes and provenance, and install it.
 
 Usage: python3 tools/fetch_addon.py [--lock addon.lock] [--path DIR] [--dest godot/addons/gdble]
+
+The addon is copied into private staging beside --dest and verified there, so the installed
+tree is exactly the verified one. The new addon and godot/app/pin.json then replace the old
+ones together: the old ones are kept until both replacements succeed, and any failure puts
+both back.
+
+pin.json records where the installed addon came from: pinned (false for --path), source
+(commit, artifact or path), repo, commit, run_id, artifact, and source_sha256 (read from the
+installed BUILD_INFO.json). commit is the locked commit in commit mode, else null.
 """
 
 from __future__ import annotations
 
 import argparse
+import errno
 import hashlib
 import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -32,11 +43,19 @@ from tools.addon_lock import AddonLock, load_lock  # noqa: E402
 DEFAULT_LOCK = REPO_ROOT / "addon.lock"
 DEFAULT_DEST = REPO_ROOT / "godot" / "addons" / "gdble"
 ADDON_SUBPATH = "addons/gdble"
+# Either file marks a directory as a GDBLE addon, which --dest may replace.
+ADDON_MARKERS = ("BUILD_INFO.json", "gdble.gdextension")
 _SHA256_RE = re.compile(r"[0-9a-f]{64}")
+# Never follow a symlink, and don't block on a FIFO swapped in for a file.
+_OPEN_FLAGS = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
 
 
 class AddonError(ValueError):
     """The addon failed verification or could not be fetched."""
+
+
+class RollbackError(AddonError):
+    """An install failed and could not put every old file back. The old ones are kept on disk."""
 
 
 def _sha256(path: Path) -> str:
@@ -116,7 +135,8 @@ def _repo_slug(repo: str) -> str:
 
 
 def _check_dest(dest: Path) -> Path:
-    """Return dest made absolute, refusing symlinks and dangerous locations."""
+    """Return dest made absolute. Refuses symlinks and dangerous locations, and an existing dest
+    that is not an addon: a file, or a non-empty directory without any of ADDON_MARKERS."""
     if dest.is_symlink():
         raise AddonError(f"refusing symlinked dest: {dest}")
     resolved = dest.resolve()
@@ -130,6 +150,14 @@ def _check_dest(dest: Path) -> Path:
         raise AddonError(f"refusing unsafe dest: {resolved}")
     if len(resolved.parts) < 4:
         raise AddonError(f"dest too shallow to derive godot/app/pin.json: {resolved}")
+    if resolved.exists():
+        if not resolved.is_dir():
+            raise AddonError(f"refusing to replace a file: {resolved}")
+        if any(resolved.iterdir()) and not any((resolved / name).is_file() for name in ADDON_MARKERS):
+            raise AddonError(
+                f"refusing to replace {resolved}: not an addon (it has neither "
+                f"{' nor '.join(ADDON_MARKERS)})"
+            )
     return resolved
 
 
@@ -137,30 +165,103 @@ def _default_pin_path(dest: Path) -> Path:
     return dest.parents[1] / "app" / "pin.json"
 
 
-def _install(src: Path, dest: Path) -> None:
-    """Copy src to a sibling temp dir, then swap it in. A failed copy leaves dest intact."""
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    staging = Path(tempfile.mkdtemp(prefix=".gdble-new-", dir=dest.parent))
-    backup = dest.parent / f".gdble-old-{os.getpid()}"
+def _copy_file(src: Path, dst: Path, rel: str) -> None:
     try:
-        shutil.rmtree(staging)
-        shutil.copytree(src, staging, symlinks=True)
-        if dest.exists():
-            os.rename(dest, backup)
-        try:
-            os.rename(staging, dest)
-        except OSError:
-            if backup.exists():
-                os.rename(backup, dest)
-            raise
-        shutil.rmtree(backup, ignore_errors=True)
+        fd = os.open(src, _OPEN_FLAGS)
+    except OSError as error:
+        if error.errno == errno.ELOOP or src.is_symlink():
+            raise AddonError(f"symlink in addon: {rel}") from error
+        raise
+    with os.fdopen(fd, "rb") as source:
+        mode = os.fstat(source.fileno()).st_mode
+        if not stat.S_ISREG(mode):
+            raise AddonError(f"not a regular file in addon: {rel}")
+        with open(dst, "xb") as target:
+            shutil.copyfileobj(source, target)
+    os.chmod(dst, stat.S_IMODE(mode))
+
+
+def _copy_tree(src: Path, dst: Path) -> None:
+    """Copy src's directories and regular files into the new directory dst. A symlink anywhere in
+    src, or any other special file, is refused, never followed or copied."""
+    if src.is_symlink() or not src.is_dir():
+        raise AddonError(f"addon source is not a directory: {src}")
+    os.mkdir(dst)
+    for root, dirs, names in os.walk(src):
+        here = Path(root)
+        for name in dirs:
+            rel = (here / name).relative_to(src).as_posix()
+            if not stat.S_ISDIR(os.lstat(here / name).st_mode):
+                raise AddonError(f"symlink in addon: {rel}")
+            os.mkdir(dst / rel)
+        for name in names:
+            rel = (here / name).relative_to(src).as_posix()
+            _copy_file(here / name, dst / rel, rel)
+
+
+def _private_dir(parent: Path, prefix: str) -> Path:
+    """A new directory only this user can enter, beside the files it will replace."""
+    parent.mkdir(parents=True, exist_ok=True)
+    return Path(tempfile.mkdtemp(prefix=prefix, dir=parent))
+
+
+def _replace_together(moves: list[tuple[Path, Path, Path]]) -> None:
+    """For each (new, target, backup), move an existing target to backup, then new to target.
+
+    Either every target is replaced or none is: on any failure, even an interrupt, the moves made
+    so far are undone in reverse. The caller deletes the backups once this returns.
+    """
+    undo: list[tuple[Path, Path]] = []
+    try:
+        for new, target, backup in moves:
+            if os.path.lexists(target):
+                os.rename(target, backup)
+                undo.append((backup, target))
+            os.rename(new, target)
+            undo.append((target, new))
+    except BaseException as error:
+        stuck = []
+        for moved, original in reversed(undo):
+            try:
+                os.rename(moved, original)
+            except OSError as undo_error:
+                stuck.append(f"{original} is at {moved} ({undo_error})")
+        if stuck:
+            raise RollbackError("install failed and could not put back: " + "; ".join(stuck)) from error
+        raise
+
+
+def _install(src: Path, dest: Path, pin_path: Path, expected_source_sha256: str | None, pin: dict) -> dict:
+    """Install the addon at src as dest and write pin.json: both, or neither.
+
+    src is copied into private staging beside dest and verified there, so the installed tree is
+    exactly the verified one, and pin.json's source_sha256 comes from that tree's BUILD_INFO.json.
+    Returns the installed BUILD_INFO.
+    """
+    staging = _private_dir(dest.parent, ".gdble-new-")
+    pin_staging = None
+    keep = False
+    try:
+        staged = staging / "new"
+        _copy_tree(src, staged)
+        info = verify_addon(staged, expected_source_sha256)
+        pin_staging = _private_dir(pin_path.parent, ".pin-new-")
+        staged_pin = pin_staging / "new"
+        staged_pin.write_text(
+            json.dumps({**pin, "source_sha256": info.get("source_sha256")}, indent=2) + "\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        _replace_together([(staged, dest, staging / "old"), (staged_pin, pin_path, pin_staging / "old")])
+    except RollbackError:
+        keep = True  # the staging directories hold old files that could not be put back
+        raise
     finally:
-        shutil.rmtree(staging, ignore_errors=True)
-
-
-def _write_pin(pin_path: Path, pin: dict) -> None:
-    pin_path.parent.mkdir(parents=True, exist_ok=True)
-    pin_path.write_text(json.dumps(pin, indent=2) + "\n", encoding="utf-8", newline="\n")
+        if not keep:
+            shutil.rmtree(staging, ignore_errors=True)
+            if pin_staging is not None:
+                shutil.rmtree(pin_staging, ignore_errors=True)
+    return info
 
 
 def _find_addon_root(tmp: Path) -> Path:
@@ -172,14 +273,14 @@ def _find_addon_root(tmp: Path) -> Path:
 
 
 def fetch(lock: AddonLock, dest: Path, *, runner=subprocess.run, pin_path: Path | None = None) -> Path:
-    """Fetch the locked addon, verify it, replace dest, and write pin.json.
+    """Fetch the locked addon, verify it, and install it at dest with its pin.json.
 
     pin.json goes to <dest>/../../app/pin.json (godot/app/pin.json) unless pin_path is given.
     """
     dest = _check_dest(Path(dest))
     pin_path = Path(pin_path) if pin_path else _default_pin_path(dest)
     with tempfile.TemporaryDirectory(prefix="gdble-fetch-") as tmp_name:
-        tmp = Path(tmp_name)
+        tmp = Path(tmp_name).resolve()
         if lock.source == "commit":
             clone = tmp / "clone"
             runner(["git", "clone", "--filter=blob:none", "--no-checkout", "--", lock.repo, str(clone)], check=True)
@@ -195,34 +296,30 @@ def fetch(lock: AddonLock, dest: Path, *, runner=subprocess.run, pin_path: Path 
                 check=True,
             )
             addon = _find_addon_root(out)
-        verify_addon(addon, lock.source_sha256)
-        _install(addon, dest)
-    _write_pin(pin_path, {
-        "pinned": True,
-        "source": lock.source,
-        "repo": lock.repo,
-        "commit": lock.commit,
-        "run_id": lock.run_id,
-        "artifact": lock.artifact,
-        "source_sha256": lock.source_sha256,
-    })
+        if not addon.resolve().is_relative_to(tmp):
+            raise AddonError(f"fetched addon resolves outside the download: {addon.resolve()}")
+        _install(addon, dest, pin_path, lock.source_sha256, {
+            "pinned": True,
+            "source": lock.source,
+            "repo": lock.repo,
+            "commit": lock.commit,
+            "run_id": lock.run_id,
+            "artifact": lock.artifact,
+        })
     return dest
 
 
 def install_local(src: Path, dest: Path, pin_path: Path | None = None) -> Path:
     """Install a local addon for development. Hashes are verified, the lock's source_sha256 is not."""
-    src, dest = Path(src), _check_dest(Path(dest))
+    dest = _check_dest(Path(dest))
     pin_path = Path(pin_path) if pin_path else _default_pin_path(dest)
-    info = verify_addon(src, None)
-    _install(src, dest)
-    _write_pin(pin_path, {
+    _install(Path(src), dest, pin_path, None, {
         "pinned": False,
         "source": "path",
         "repo": None,
         "commit": None,
         "run_id": None,
         "artifact": None,
-        "source_sha256": info.get("source_sha256"),
     })
     return dest
 

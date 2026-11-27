@@ -3,13 +3,15 @@ import hashlib
 import io
 import json
 import os
+import subprocess
 import tempfile
 from unittest import mock
 import unittest
 from pathlib import Path
 
 from tools.addon_lock import AddonLock, LockError, load_lock
-from tools.fetch_addon import AddonError, fetch, main, verify_addon
+from tools import fetch_addon
+from tools.fetch_addon import AddonError, fetch, install_local, main, verify_addon
 
 COMMIT = "a" * 40
 SHA = "b" * 64
@@ -47,6 +49,32 @@ def write_sums(root: Path) -> None:
         if p.is_file() and p.name != "SHA256SUMS"
     ]
     (root / "SHA256SUMS").write_text("".join(lines), encoding="utf-8", newline="\n")
+
+
+def old_install(tmp: Path) -> tuple[Path, Path]:
+    """An installed addon and its pin.json, as an earlier fetch left them."""
+    dest = tmp / "godot" / "addons" / "gdble"
+    dest.mkdir(parents=True)
+    (dest / "gdble.gdextension").write_text("old\n", encoding="utf-8")
+    pin = tmp / "godot" / "app" / "pin.json"
+    pin.parent.mkdir(parents=True)
+    pin.write_text('{"pinned": true, "commit": "old"}\n', encoding="utf-8")
+    return dest, pin
+
+
+def artifact_runner(calls: list, layout: str = ""):
+    """Fake `gh`: `run download` writes an addon under layout."""
+
+    def runner(cmd, **kw):
+        calls.append(list(cmd))
+        build_addon(Path(cmd[cmd.index("-D") + 1]) / layout)
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    return runner
+
+
+def tree_bytes(root: Path) -> dict[str, bytes]:
+    return {p.relative_to(root).as_posix(): p.read_bytes() for p in sorted(root.rglob("*")) if p.is_file()}
 
 
 def quiet_main(argv):
@@ -202,23 +230,18 @@ class HardeningTests(unittest.TestCase):
 
     def test_copy_failure_preserves_old_dest(self):
         src = build_addon(self.tmp / "src")
-        dest = self.tmp / "godot" / "addons" / "gdble"
-        dest.mkdir(parents=True)
-        (dest / "keep.txt").write_text("k", encoding="utf-8")
-        with mock.patch("tools.fetch_addon.shutil.copytree", side_effect=OSError("disk full")):
+        dest, _ = old_install(self.tmp)
+        with mock.patch("tools.fetch_addon.shutil.copyfileobj", side_effect=OSError("disk full")):
             self.assertEqual(quiet_main(["--path", str(src), "--dest", str(dest)]), 1)
-        self.assertEqual((dest / "keep.txt").read_text(encoding="utf-8"), "k")
+        self.assertEqual((dest / "gdble.gdextension").read_text(encoding="utf-8"), "old\n")
         self.assertEqual(sorted(os.listdir(dest.parent)), ["gdble"])
 
     def test_artifact_nested_layouts(self):
         for sub in ("addons/gdble", "gdble"):
             with self.subTest(sub=sub):
-                def runner(cmd, **kw):
-                    build_addon(Path(cmd[cmd.index("-D") + 1]) / sub)
-
                 lock = AddonLock("artifact", "https://github.com/o/r", None, 1, "addon", SHA)
                 dest = self.tmp / sub.replace("/", "_") / "godot" / "addons" / "gdble"
-                fetch(lock, dest, runner=runner)
+                fetch(lock, dest, runner=artifact_runner([], sub))
                 self.assertTrue((dest / "gdble.gdextension").is_file())
 
 
@@ -235,8 +258,7 @@ class FetchTests(unittest.TestCase):
             f'source = "commit"\nrepo = "https://github.com/o/r"\ncommit = "{COMMIT}"\nsource_sha256 = "{SHA}"\n',
             encoding="utf-8",
         )
-        dest = self.tmp / "godot" / "addons" / "gdble"
-        dest.mkdir(parents=True)
+        dest, _ = old_install(self.tmp)
         (dest / "stale.txt").write_text("old", encoding="utf-8")
         rc = quiet_main(["--lock", str(lock), "--path", str(src), "--dest", str(dest)])
         self.assertEqual(rc, 0)
@@ -286,14 +308,9 @@ class FetchTests(unittest.TestCase):
 
     def test_artifact_mode_command(self):
         calls = []
-
-        def runner(cmd, **kw):
-            calls.append(list(cmd))
-            build_addon(Path(cmd[cmd.index("-D") + 1]))
-
         lock = AddonLock("artifact", "https://github.com/o/r", None, 42, "addon", SHA)
         dest = self.tmp / "godot" / "addons" / "gdble"
-        fetch(lock, dest, runner=runner)
+        fetch(lock, dest, runner=artifact_runner(calls))
         self.assertEqual(calls[0][:3], ["gh", "run", "download"])
         self.assertEqual(calls[0][3], "42")
         self.assertEqual(calls[0][calls[0].index("-R") + 1], "o/r")
@@ -309,12 +326,213 @@ class FetchTests(unittest.TestCase):
                 build_addon(Path(cmd[2]) / "addons" / "gdble", source_sha256="e" * 64)
 
         lock = AddonLock("commit", "https://github.com/o/r", COMMIT, None, None, SHA)
-        dest = self.tmp / "godot" / "addons" / "gdble"
-        dest.mkdir(parents=True)
-        (dest / "keep.txt").write_text("k", encoding="utf-8")
-        with self.assertRaises(AddonError):
+        dest, pin = old_install(self.tmp)
+        with self.assertRaisesRegex(AddonError, "source_sha256"):
             fetch(lock, dest, runner=runner)
-        self.assertTrue((dest / "keep.txt").exists())
+        self.assertEqual((dest / "gdble.gdextension").read_text(encoding="utf-8"), "old\n")
+        self.assertEqual(json.loads(pin.read_text(encoding="utf-8"))["commit"], "old")
+
+
+class StagingTests(unittest.TestCase):
+    """F3: what gets installed is the staged copy that was verified, never the live source."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.tmp = Path(self._tmp.name)
+
+    def test_source_changed_after_verification_is_not_installed(self):
+        src = build_addon(self.tmp / "src")
+        original = tree_bytes(src)
+        dest = self.tmp / "godot" / "addons" / "gdble"
+        verified = []
+        real_verify = fetch_addon.verify_addon
+
+        def verify_then_rebuild_source(addon_dir, expected):
+            info = real_verify(addon_dir, expected)
+            verified.append(Path(addon_dir))
+            # A concurrent rebuild replaces the source right after verification passed.
+            (src / "gdble.gdextension").write_text("rebuilt\n", encoding="utf-8")
+            (src / "extra.bin").write_bytes(b"new")
+            return info
+
+        with mock.patch("tools.fetch_addon.verify_addon", side_effect=verify_then_rebuild_source):
+            install_local(src, dest)
+        self.assertEqual(len(verified), 1)
+        self.assertNotEqual(verified[0].resolve(), src.resolve(), "verification must read the staged copy")
+        self.assertTrue(verified[0].resolve().is_relative_to(dest.parent.resolve()), verified[0])
+        self.assertEqual(tree_bytes(dest), original)
+        verify_addon(dest, SHA)
+        self.assertEqual(sorted(os.listdir(dest.parent)), ["gdble"])
+
+    def test_provenance_comes_from_the_staged_build_info(self):
+        src = build_addon(self.tmp / "src", source_sha256="d" * 64)
+        dest = self.tmp / "godot" / "addons" / "gdble"
+        real_verify = fetch_addon.verify_addon
+
+        def verify_then_change_source(addon_dir, expected):
+            info = real_verify(addon_dir, expected)
+            build_addon(src, source_sha256="e" * 64)
+            return info
+
+        with mock.patch("tools.fetch_addon.verify_addon", side_effect=verify_then_change_source):
+            install_local(src, dest)
+        pin = json.loads((self.tmp / "godot" / "app" / "pin.json").read_text(encoding="utf-8"))
+        self.assertEqual(pin["source_sha256"], "d" * 64)
+        self.assertEqual(json.loads((dest / "BUILD_INFO.json").read_text(encoding="utf-8"))["source_sha256"], "d" * 64)
+
+    def test_symlink_in_source_is_refused_while_copying(self):
+        src = build_addon(self.tmp / "src")
+        outside = self.tmp / "secret.txt"
+        outside.write_text("s", encoding="utf-8")
+        os.symlink(outside, src / "android" / "leak.txt")
+        write_sums(src)
+        dest, pin = old_install(self.tmp)
+        with mock.patch("tools.fetch_addon.verify_addon", side_effect=AssertionError("verified a tree with a symlink")):
+            with self.assertRaisesRegex(AddonError, "symlink.*android/leak.txt"):
+                install_local(src, dest)
+        self.assertEqual(tree_bytes(dest), {"gdble.gdextension": b"old\n"})
+        self.assertEqual(sorted(os.listdir(dest.parent)), ["gdble"])
+
+    def test_fetched_addon_outside_the_download_is_refused(self):
+        outside = build_addon(self.tmp / "elsewhere" / "gdble")
+
+        def runner(cmd, **kw):
+            if cmd[:2] == ["git", "clone"]:
+                Path(cmd[-1]).mkdir(parents=True)
+            if "checkout" in cmd:
+                os.symlink(outside.parent, Path(cmd[2]) / "addons")
+
+        lock = AddonLock("commit", "https://github.com/o/r", COMMIT, None, None, SHA)
+        dest, _ = old_install(self.tmp)
+        with self.assertRaisesRegex(AddonError, "outside"):
+            fetch(lock, dest, runner=runner)
+        self.assertEqual(tree_bytes(dest), {"gdble.gdextension": b"old\n"})
+
+
+class PinRollbackTests(unittest.TestCase):
+    """F4: the addon and pin.json are replaced together, or neither is."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        # Resolved, as fetch_addon resolves dest: the mocks below compare paths it passes to os.rename.
+        self.tmp = Path(self._tmp.name).resolve()
+
+    def _assert_old_state(self, dest: Path, pin: Path) -> None:
+        self.assertEqual(tree_bytes(dest), {"gdble.gdextension": b"old\n"})
+        self.assertEqual(pin.read_text(encoding="utf-8"), '{"pinned": true, "commit": "old"}\n')
+        self.assertEqual(sorted(os.listdir(dest.parent)), ["gdble"], "no staging or backup left behind")
+        self.assertEqual(sorted(os.listdir(pin.parent)), ["pin.json"], "no staging or backup left behind")
+
+    def test_failed_pin_write_rolls_back_the_addon(self):
+        src = build_addon(self.tmp / "src")
+        dest, pin = old_install(self.tmp)
+        real_rename = os.rename
+        failed = []
+
+        def fail_new_pin_once(source, target, *args, **kwargs):
+            if Path(target) == pin and not failed:
+                failed.append(source)
+                raise OSError("read-only metadata")
+            return real_rename(source, target, *args, **kwargs)
+
+        with mock.patch("tools.fetch_addon.os.rename", side_effect=fail_new_pin_once):
+            self.assertEqual(quiet_main(["--path", str(src), "--dest", str(dest)]), 1)
+        self.assertTrue(failed, "the new pin.json was never moved into place")
+        self._assert_old_state(dest, pin)
+
+    def test_backup_is_kept_when_it_cannot_be_put_back(self):
+        src = build_addon(self.tmp / "src")
+        dest, pin = old_install(self.tmp)
+        real_rename = os.rename
+
+        def pin_path_unwritable(source, target, *args, **kwargs):
+            if Path(target) == pin:
+                raise OSError("read-only metadata")
+            return real_rename(source, target, *args, **kwargs)
+
+        with mock.patch("tools.fetch_addon.os.rename", side_effect=pin_path_unwritable):
+            with self.assertRaisesRegex(fetch_addon.RollbackError, "could not put back") as ctx:
+                install_local(src, dest)
+        self.assertEqual(tree_bytes(dest), {"gdble.gdextension": b"old\n"}, "the old addon is back")
+        kept = [p for p in pin.parent.iterdir() if p.name.startswith(".pin-new-")]
+        self.assertEqual(len(kept), 1, "the old pin.json's backup must survive a failed restore")
+        self.assertEqual((kept[0] / "old").read_text(encoding="utf-8"), '{"pinned": true, "commit": "old"}\n')
+        self.assertIn(str(kept[0] / "old"), str(ctx.exception))
+
+    def test_failed_pin_staging_leaves_both_untouched(self):
+        src = build_addon(self.tmp / "src")
+        dest, pin = old_install(self.tmp)
+        with mock.patch("tools.fetch_addon.Path.write_text", side_effect=OSError("disk full")):
+            self.assertEqual(quiet_main(["--path", str(src), "--dest", str(dest)]), 1)
+        self._assert_old_state(dest, pin)
+
+    def test_interrupt_between_replacements_rolls_back(self):
+        src = build_addon(self.tmp / "src")
+        dest, pin = old_install(self.tmp)
+        real_rename = os.rename
+
+        def interrupt_on_pin_backup(source, target, *args, **kwargs):
+            if Path(source) == pin:
+                raise KeyboardInterrupt
+            return real_rename(source, target, *args, **kwargs)
+
+        with mock.patch("tools.fetch_addon.os.rename", side_effect=interrupt_on_pin_backup):
+            with self.assertRaises(KeyboardInterrupt):
+                install_local(src, dest)
+        self._assert_old_state(dest, pin)
+
+    def test_success_replaces_both_and_keeps_no_backup(self):
+        src = build_addon(self.tmp / "src")
+        dest, pin = old_install(self.tmp)
+        self.assertEqual(quiet_main(["--path", str(src), "--dest", str(dest)]), 0)
+        self.assertEqual(tree_bytes(dest), tree_bytes(src))
+        self.assertIs(json.loads(pin.read_text(encoding="utf-8"))["pinned"], False)
+        self.assertEqual(sorted(os.listdir(dest.parent)), ["gdble"])
+        self.assertEqual(sorted(os.listdir(pin.parent)), ["pin.json"])
+
+
+class DestGuardTests(unittest.TestCase):
+    """F9: --dest may replace an addon or an empty directory, never any other directory."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.tmp = Path(self._tmp.name)
+
+    def test_non_addon_directory_is_refused(self):
+        src = build_addon(self.tmp / "src")
+        dest = self.tmp / "projects" / "notes" / "keep"
+        dest.mkdir(parents=True)
+        (dest / "thesis.txt").write_text("precious", encoding="utf-8")
+        err = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            self.assertEqual(main(["--path", str(src), "--dest", str(dest)]), 1)
+        self.assertIn("not an addon", err.getvalue())
+        self.assertEqual(tree_bytes(dest), {"thesis.txt": b"precious"})
+        self.assertEqual(sorted(os.listdir(dest.parent)), ["keep"])
+        self.assertFalse((self.tmp / "projects" / "app" / "pin.json").exists())
+
+    def test_file_dest_is_refused(self):
+        src = build_addon(self.tmp / "src")
+        dest = self.tmp / "godot" / "addons" / "gdble"
+        dest.parent.mkdir(parents=True)
+        dest.write_text("a file", encoding="utf-8")
+        self.assertEqual(quiet_main(["--path", str(src), "--dest", str(dest)]), 1)
+        self.assertEqual(dest.read_text(encoding="utf-8"), "a file")
+
+    def test_addon_and_empty_directories_are_replaced(self):
+        for marker in ("BUILD_INFO.json", "gdble.gdextension", None):
+            with self.subTest(marker=marker):
+                src = build_addon(self.tmp / "src")
+                dest = self.tmp / str(marker) / "godot" / "addons" / "gdble"
+                dest.mkdir(parents=True)
+                if marker:
+                    (dest / marker).write_text("old", encoding="utf-8")
+                    (dest / "stale.bin").write_bytes(b"x")
+                self.assertEqual(quiet_main(["--path", str(src), "--dest", str(dest)]), 0)
+                self.assertEqual(tree_bytes(dest), tree_bytes(src))
 
 
 if __name__ == "__main__":
