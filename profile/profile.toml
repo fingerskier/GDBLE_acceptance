@@ -1,0 +1,201 @@
+# Single source of truth for the GDBLE acceptance reference peripheral.
+# Consumed by tools/profile.py; generators emit the BTstack .gatt file and
+# GDScript constants from it.
+schema = 1
+name = "btleplug-test"
+second_name = "btleplug-test-2"
+btleplug_commit = "1af8299c291f24fca68dfb6b7ef1b5c0475892e1"
+
+[advertising]
+appearance = 0x0340
+tx_power = 0
+manufacturer_id = 0xFFFF
+manufacturer_data = "bbcc01"
+scan_response_service = "control"
+alt_service_data = "01"
+
+[opcodes.btleplug]
+start_notifications = 1
+stop_notifications = 2
+trigger_disconnect = 3
+change_advertisements = 4
+reset_state = 5
+set_notification_payload = 6
+
+[opcodes.gdble]
+stream_start = 1
+stream_stop = 2
+go_silent = 3
+
+[limits]
+rw_value_size = 256
+long_value_size = 512
+notify_payload_max = 244
+stream_len_min = 4
+stream_len_max = 180
+notification_interval_ms = 1000
+disconnect_delay_ms = 500
+error_att_code = 0x80
+refused_ccc_att_code = 0xFC
+
+[[services]]
+key = "control"
+uuid = "00000001-b5a3-f393-e0a9-e50e24dcca9e"
+origin = "btleplug"
+primary = true
+
+[[services.characteristics]]
+key = "control_point"
+uuid = "00000101-b5a3-f393-e0a9-e50e24dcca9e"
+properties = ["write"]
+
+[[services.characteristics]]
+key = "control_response"
+uuid = "00000102-b5a3-f393-e0a9-e50e24dcca9e"
+properties = ["notify"]
+
+[[services]]
+key = "rw"
+uuid = "00000002-b5a3-f393-e0a9-e50e24dcca9e"
+origin = "btleplug"
+primary = true
+
+[[services.characteristics]]
+key = "static_read"
+uuid = "00000201-b5a3-f393-e0a9-e50e24dcca9e"
+properties = ["read"]
+value = "01020304"
+
+[[services.characteristics]]
+key = "counter_read"
+uuid = "00000202-b5a3-f393-e0a9-e50e24dcca9e"
+properties = ["read"]
+
+[[services.characteristics]]
+key = "write_with_resp"
+uuid = "00000203-b5a3-f393-e0a9-e50e24dcca9e"
+properties = ["write"]
+
+[[services.characteristics]]
+key = "write_without_resp"
+uuid = "00000204-b5a3-f393-e0a9-e50e24dcca9e"
+properties = ["write_without_response"]
+
+[[services.characteristics]]
+key = "read_write"
+uuid = "00000205-b5a3-f393-e0a9-e50e24dcca9e"
+properties = ["read", "write"]
+
+[[services.characteristics]]
+key = "long_value"
+uuid = "00000206-b5a3-f393-e0a9-e50e24dcca9e"
+properties = ["read", "write"]
+
+[[services.characteristics]]
+key = "error_char"
+uuid = "00000207-b5a3-f393-e0a9-e50e24dcca9e"
+properties = ["read", "write"]
+
+[[services.characteristics]]
+key = "write_log"
+uuid = "00000208-b5a3-f393-e0a9-e50e24dcca9e"
+properties = ["read"]
+
+[[services]]
+key = "notify"
+uuid = "00000003-b5a3-f393-e0a9-e50e24dcca9e"
+origin = "btleplug"
+primary = true
+
+[[services.characteristics]]
+key = "notify"
+uuid = "00000301-b5a3-f393-e0a9-e50e24dcca9e"
+properties = ["notify"]
+
+[[services.characteristics]]
+key = "indicate"
+uuid = "00000302-b5a3-f393-e0a9-e50e24dcca9e"
+properties = ["indicate"]
+
+[[services.characteristics]]
+key = "configurable_notify"
+uuid = "00000303-b5a3-f393-e0a9-e50e24dcca9e"
+properties = ["notify"]
+
+[[services.characteristics]]
+key = "refused_notify"
+uuid = "00000304-b5a3-f393-e0a9-e50e24dcca9e"
+properties = ["notify"]
+
+[[services]]
+key = "included"
+uuid = "00000005-b5a3-f393-e0a9-e50e24dcca9e"
+origin = "btleplug"
+primary = false
+
+[[services.characteristics]]
+key = "included_char"
+uuid = "00000501-b5a3-f393-e0a9-e50e24dcca9e"
+properties = ["read"]
+value = "05"
+
+[[services]]
+key = "descriptor"
+uuid = "00000004-b5a3-f393-e0a9-e50e24dcca9e"
+origin = "btleplug"
+primary = true
+includes = ["included"]
+
+[[services.characteristics]]
+key = "descriptor_test"
+uuid = "00000401-b5a3-f393-e0a9-e50e24dcca9e"
+properties = ["read"]
+value = "00"
+
+[[services.characteristics.descriptors]]
+key = "read_only_descriptor"
+uuid = "000004a1-b5a3-f393-e0a9-e50e24dcca9e"
+permissions = ["read"]
+value = "deadbeef"
+
+[[services.characteristics.descriptors]]
+key = "rw_descriptor"
+uuid = "000004a2-b5a3-f393-e0a9-e50e24dcca9e"
+permissions = ["read", "write"]
+
+[[services]]
+key = "gdble_extras"
+uuid = "0000a000-0dec-44ff-961e-d89fc4df3745"
+origin = "gdble"
+primary = true
+
+[[services.characteristics]]
+key = "gdble_control"
+uuid = "0000a001-0dec-44ff-961e-d89fc4df3745"
+properties = ["write"]
+
+[[services.characteristics]]
+key = "stream"
+uuid = "0000a002-0dec-44ff-961e-d89fc4df3745"
+properties = ["notify"]
+
+[[services.characteristics]]
+key = "dup_notify"
+uuid = "00000301-b5a3-f393-e0a9-e50e24dcca9e"
+properties = ["notify"]
+
+[[services]]
+key = "dis"
+uuid = "0000180a-0000-1000-8000-00805f9b34fb"
+origin = "standard"
+primary = true
+
+[[services.characteristics]]
+key = "model_number"
+uuid = "00002a24-0000-1000-8000-00805f9b34fb"
+properties = ["read"]
+
+[[services.characteristics]]
+key = "firmware_revision"
+uuid = "00002a26-0000-1000-8000-00805f9b34fb"
+properties = ["read"]
