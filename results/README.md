@@ -1,0 +1,25 @@
+# Acceptance results
+
+Hand-recorded runs of the GDBLE acceptance rig. Automated runs write their own result files next to this one.
+
+## Runs
+
+| Date | Platform | Godot | Addon pin | Peripheral revision | Summary |
+|---|---|---|---|---|---|
+| 2026-11-27 | macOS 26 arm64 (export only) | 4.7.2 and 4.2.2 | `ecae959` | n/a | Export check: `Info.plist` carries `NSBluetoothAlwaysUsageDescription` on both engines, bundle ad-hoc signed and verified. See Notes. |
+| pending owner hardware run | macOS (exported app) | 4.7.2 | `ecae959` | `btleplug-test` on the Pico W | Explore smoke run: scan, connect, read `...0201`, write/read `...0205`, subscribe `...0302` then write `...0101`, disconnect; UI in English. Not yet run. |
+| pending owner hardware run | macOS (Godot editor) | 4.2.2 / 4.7.2 | `ecae959` | `btleplug-test` on the Pico W | Run from the editor (spec 7.10): record works / crash / denied. Not yet run. |
+
+## Notes
+
+### macOS export
+
+Export with `python3 tools/macos_export.py --godot <path to Godot binary>` (after `python3 tools/fetch_addon.py` and `git rev-parse --short HEAD > godot/app/build_commit.txt`). The app lands in `build/macos/GDBLE Acceptance.app`.
+
+- macOS kills an app that touches Bluetooth without `NSBluetoothAlwaysUsageDescription` in its `Info.plist`.
+- Godot 4.2.2 has no `application/additional_plist_content` export option, so its export silently drops the string. Godot 4.3 and later (4.7.2 included) keep it. `tools/macos_export.py` exports, inserts the key from the preset only when it is missing, re-signs ad-hoc (`codesign --force --deep --sign -`), then verifies the signature and the key.
+- Re-signing without `--options runtime` drops the hardened runtime that Godot's export applies. Its library validation would otherwise refuse the addon's ad-hoc dylib.
+- **The baseline app is the Godot 4.7.2 export.** A 4.2.2 universal export copies only `libgdble.macos.x86_64.dylib` into `Contents/Frameworks`, so on Apple silicon it fails with "GDExtension dynamic library not found: addons/gdble/libgdble.macos.arm64.dylib". The 4.7.2 export bundles both dylibs and loads the extension. The project is still authored in 4.2.2, and all tests run on both engines.
+- 4.7.2 refuses a universal or arm64 export unless `rendering/textures/vram_compression/import_etc2_astc` is on; `godot/project.godot` enables it.
+- Every preset carries `include_filter="app/pin.json, app/build_commit.txt, addons/gdble/BUILD_INFO.json"`; the three files are inside the exported `.pck`.
+- Exporting with 4.7.2 writes untracked `*.uid` files and `godot/icon.svg.import`. Delete them before committing.
