@@ -1,16 +1,25 @@
 extends SceneTree
 ## Runs every test_* method of every res://tests/test_*.gd:
-##   godot --headless --path godot --script res://tests/run_tests.gd
+##   godot --headless --path godot --script res://tests/run_tests.gd [-- --timeout=<s>]
 ## Prints ACCEPTANCE TESTS PASSED and exits 0, or prints the failures and exits 1. A script that
 ## fails to load, or has no tests, is a failure rather than a skip, and so is a test the runner
 ## could not run. Each test runs on a fresh instance, and the nodes it leaves under root are
 ## freed before the next test, so no test depends on another's state or on the order they run
-## in. The whole run is limited to 60 s.
+## in.
+##
+## Each test may run for its TestCase.timeout_s() (20 s unless the test file overrides it); a
+## test that runs longer fails by name and the run goes on. GDScript can't cancel the call, so
+## a timed-out test is abandoned: its nodes are freed like any test's. The whole run is limited
+## to RUN_TIMEOUT_S, or to `--timeout=<s>`. `--tests-dir=<res://dir>` runs another directory's
+## tests instead, as tests/test_runner.gd does with tests/runner_fixtures.
 
 const TestCase = preload("res://tests/test_case.gd")
 const TESTS_DIR := "res://tests"
-const TIMEOUT_S := 60.0
+## The whole run's default limit, in seconds. Raise it as the suite grows, or pass --timeout.
+const RUN_TIMEOUT_S := 60.0
 
+var _tests_dir := TESTS_DIR
+var _run_limit_s := RUN_TIMEOUT_S
 var _failures := PackedStringArray()
 var _discovered := 0
 var _passed := 0
@@ -19,14 +28,32 @@ var _current := "loading tests"
 var _reported := false
 
 func _initialize() -> void:
+	var problem := _read_arguments()
+	if not problem.is_empty():
+		_failures.append(problem)
+		_report.call_deferred()
+		return
 	# Armed first, so a runner bug that stops _run still ends the process.
-	create_timer(TIMEOUT_S).timeout.connect(_on_timeout)
+	create_timer(_run_limit_s).timeout.connect(_on_timeout)
 	_run.call_deferred()
+
+## Applies `--timeout=<s>` and `--tests-dir=<res://dir>` from the user arguments. Returns a
+## problem to report, or "".
+func _read_arguments() -> String:
+	for argument in OS.get_cmdline_user_args():
+		if argument.begins_with("--timeout="):
+			var value := argument.trim_prefix("--timeout=")
+			if not value.is_valid_float() or value.to_float() <= 0.0:
+				return "invalid %s: the whole run's limit must be a positive number of seconds" % argument
+			_run_limit_s = value.to_float()
+		elif argument.begins_with("--tests-dir="):
+			_tests_dir = argument.trim_prefix("--tests-dir=")
+	return ""
 
 func _run() -> void:
 	var paths := _test_scripts()
 	if paths.is_empty():
-		_failures.append("no test scripts in %s" % TESTS_DIR)
+		_failures.append("no test scripts in %s" % _tests_dir)
 	for path in paths:
 		var file := path.get_file()
 		var script = load(path)
@@ -60,12 +87,26 @@ func _run_test(script: Script, method: String):
 	var test_case = script.new()
 	if test_case == null:
 		return {"problems": PackedStringArray(["the test script could not be instantiated"]), "ms": 0}
+	var limit = test_case.timeout_s(method)
+	if not (limit is float or limit is int) or limit <= 0:
+		return {"problems": PackedStringArray(["timeout_s() returned %s, not a positive number of seconds" % [limit]]), "ms": 0}
 	var started := Time.get_ticks_msec()
-	var finished = await test_case.call(method)
+	var outcome := Outcome.new()
+	create_timer(limit).timeout.connect(outcome.expire)
+	_call_test(test_case, method, outcome)
+	if not outcome.done:
+		await outcome.finished
 	var problems: PackedStringArray = test_case.failures.duplicate()
-	if finished != true:
+	if outcome.expired:
+		problems.append("timed out after %s s, this test's limit" % limit)
+	elif outcome.value != true:
 		problems.append("did not finish: it hit a script error, or it does not end with `return true`")
 	return {"problems": problems, "ms": Time.get_ticks_msec() - started}
+
+## Calls the test and hands its result to `outcome`. Not awaited by the runner, so a test that
+## never returns only leaves this call suspended.
+func _call_test(test_case, method: String, outcome: Outcome) -> void:
+	outcome.arrive(await test_case.call(method))
 
 func _record(outcome: Dictionary) -> void:
 	if outcome.problems.is_empty():
@@ -78,9 +119,9 @@ func _record(outcome: Dictionary) -> void:
 ## Files named test_*.gd, except the TestCase base class itself.
 func _test_scripts() -> PackedStringArray:
 	var paths := PackedStringArray()
-	for file in DirAccess.get_files_at(TESTS_DIR):
+	for file in DirAccess.get_files_at(_tests_dir):
 		if file.begins_with("test_") and file.ends_with(".gd") and file != "test_case.gd":
-			paths.append(TESTS_DIR.path_join(file))
+			paths.append(_tests_dir.path_join(file))
 	paths.sort()
 	return paths
 
@@ -125,7 +166,8 @@ func _fail(where: String, problems: PackedStringArray) -> void:
 func _on_timeout() -> void:
 	if _reported:
 		return
-	_failures.append("%s: timed out; the whole run is limited to %d s" % [_current, TIMEOUT_S])
+	Engine.print_error_messages = true
+	_failures.append("%s: timed out; the whole run is limited to %s s" % [_current, _run_limit_s])
 	_report()
 
 func _report() -> void:
@@ -143,3 +185,29 @@ func _report() -> void:
 	for failure in _failures:
 		print("  " + failure)
 	quit(1)
+
+
+## The result of one test call, or its expiry, whichever comes first.
+class Outcome extends RefCounted:
+	signal finished
+
+	var done := false
+	## True when expire() came first.
+	var expired := false
+	## What the test returned, if it returned first.
+	var value = null
+
+	func arrive(result) -> void:
+		if not done:
+			value = result
+			_finish(false)
+
+	func expire() -> void:
+		_finish(true)
+
+	func _finish(by_expiry: bool) -> void:
+		if done:
+			return
+		done = true
+		expired = by_expiry
+		finished.emit()
