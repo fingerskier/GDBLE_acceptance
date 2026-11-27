@@ -44,6 +44,8 @@ func _run() -> void:
 			_current = "%s::%s" % [file, method]
 			var before := _root_children()
 			var outcome = await _run_test(script, method)
+			# A test may silence an expected engine error; never let that outlive the test.
+			Engine.print_error_messages = true
 			await _free_leftovers(before)
 			if _reported:
 				return

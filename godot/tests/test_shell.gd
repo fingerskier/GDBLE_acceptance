@@ -13,6 +13,25 @@ class FakeChecksMode extends "res://app/app_mode.gd":
 		manager = FakeManager.new()
 		add_child(manager)
 
+## A mode whose shutdown() never resolves, like a broken override.
+class StuckMode extends "res://app/app_mode.gd":
+	signal never
+
+	func _ready() -> void:
+		manager = FakeManager.new()
+		add_child(manager)
+
+	func shutdown(_timeout_s: float = 3.0) -> void:
+		await never
+
+## A mode that refuses to be freed, so the shell's wait for the free has to give up.
+class UndeadMode extends "res://app/app_mode.gd":
+	var refuse_free := true
+
+	func _notification(what: int) -> void:
+		if what == NOTIFICATION_PREDELETE and refuse_free:
+			cancel_free()
+
 ## Mode names in the order the shell asked the factory for them.
 var built: Array[StringName] = []
 
@@ -85,6 +104,62 @@ func test_teardown_disconnects_devices() -> bool:
 	check(stopped != -1 and dropped != -1 and stopped < dropped, "teardown stops the scan, then disconnects: %s" % [calls])
 	return true
 
+func test_stuck_shutdown_is_bounded() -> bool:
+	var shell = _start_shell(Callable(), func(): return StuckMode.new())
+	var stuck = shell.current
+	check(stuck is StuckMode, "the shell starts in the stuck mode")
+	shell.teardown_limit_s = 0.5
+	var started := Time.get_ticks_msec()
+	Engine.print_error_messages = false # The shell's error about the stuck mode is expected here.
+	await shell.switch_to(&"checks")
+	Engine.print_error_messages = true
+	var elapsed := Time.get_ticks_msec() - started
+	check(elapsed >= 450 and elapsed < 1500, "the switch took %d ms; the shell's limit is 0.5 s" % elapsed)
+	check(not is_instance_valid(stuck), "the stuck mode was freed anyway")
+	check(shell.current is FakeChecksMode, "the switch went on to Checks")
+	check(FakeManager.live_count == 1, "one manager is alive after the switch (live: %d)" % FakeManager.live_count)
+	return true
+
+func test_unfreed_mode_is_bounded() -> bool:
+	var shell = _start_shell(Callable(), func(): return UndeadMode.new())
+	var undead = shell.current
+	check(undead is UndeadMode, "the shell starts in the mode that refuses to be freed")
+	shell.teardown_limit_s = 0.3
+	var started := Time.get_ticks_msec()
+	Engine.print_error_messages = false # The shell's error about the unfreed mode is expected here.
+	await shell.switch_to(&"checks")
+	Engine.print_error_messages = true
+	var elapsed := Time.get_ticks_msec() - started
+	check(elapsed >= 250 and elapsed < 1200, "the switch took %d ms; the shell's limit is 0.3 s" % elapsed)
+	check(shell.current is FakeChecksMode, "the switch went on to Checks")
+	check(is_instance_valid(undead) and not undead.is_inside_tree(), "the mode refused the free but left the tree")
+	if is_instance_valid(undead):
+		undead.refuse_free = false
+		undead.free()
+	return true
+
+func test_waiters_return_only_when_idle() -> bool:
+	var shell = _start_shell()
+	var seen := []
+	shell.switch_to(&"checks")
+	# Two callers wait on the same switch. The first starts a new switch as soon as it resumes;
+	# the second must not return until that one has finished too.
+	var restart := func():
+		await shell.switch_to(&"results")
+		shell.switch_to(&"explore")
+	var observe := func():
+		await shell.switch_to(&"results")
+		seen.append(shell.current)
+	restart.call()
+	observe.call()
+	for _frame in 120:
+		if not seen.is_empty():
+			break
+		await tree.process_frame
+	check(seen.size() == 1 and seen[0] is ExploreMode, "the second waiter saw %s; it should see Explore, once the shell is idle" % [seen])
+	check(shell.current is ExploreMode, "the shell settled on Explore")
+	return true
+
 func test_tabs_switch_modes() -> bool:
 	var shell = _start_shell()
 	var titles := []
@@ -114,15 +189,17 @@ func test_locale_forced_english() -> bool:
 	TranslationServer.set_locale(previous)
 	return true
 
-## Starts the shell from main.tscn. Explore gets a fresh FakeManager, passed to `setup` first;
-## every other mode is a FakeChecksMode.
-func _start_shell(setup := Callable()):
+## Starts the shell from main.tscn. Explore gets a fresh FakeManager, passed to `setup` first,
+## unless `explore` builds the mode instead; every other mode is a FakeChecksMode.
+func _start_shell(setup := Callable(), explore := Callable()):
 	check(FakeManager.live_count == 0, "a manager from an earlier test is still alive")
 	var shell = Shell.instantiate()
 	shell.mode_factory = func(mode_name: StringName):
 		built.append(mode_name)
 		if mode_name != &"explore":
 			return FakeChecksMode.new()
+		if explore.is_valid():
+			return explore.call()
 		var fake = FakeManager.new()
 		if setup.is_valid():
 			setup.call(fake)

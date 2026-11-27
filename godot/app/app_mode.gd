@@ -17,8 +17,8 @@ func shutdown(timeout_s: float = 3.0) -> void:
 	var devices: Array = manager.get_connected_devices()
 	if devices.is_empty():
 		return
-	var wait := DisconnectWait.new(devices.size())
-	get_tree().create_timer(timeout_s).timeout.connect(wait.finish)
+	var wait := Countdown.new(devices.size())
+	get_tree().create_timer(timeout_s).timeout.connect(wait.expire)
 	for device in devices:
 		# Connect before disconnect(), as GDBLE's API contract requires: a request can report
 		# before it returns. Deferred, so this mode never resumes inside the manager's own
@@ -29,11 +29,14 @@ func shutdown(timeout_s: float = 3.0) -> void:
 		await wait.finished
 
 
-## Finishes when every device has arrived, or when finish() is called (the timeout).
-class DisconnectWait extends RefCounted:
+## Finishes once `count` arrivals have happened, or when expire() is called first. The shell
+## uses it too, to race a mode's shutdown() against its own limit.
+class Countdown extends RefCounted:
 	signal finished
 
 	var done := false
+	## True when expire() finished it before every arrival.
+	var expired := false
 	var _remaining: int
 
 	func _init(count: int) -> void:
@@ -42,10 +45,14 @@ class DisconnectWait extends RefCounted:
 	func arrive() -> void:
 		_remaining -= 1
 		if _remaining <= 0:
-			finish()
+			_finish(false)
 
-	func finish() -> void:
+	func expire() -> void:
+		_finish(true)
+
+	func _finish(by_expiry: bool) -> void:
 		if done:
 			return
 		done = true
+		expired = by_expiry
 		finished.emit()
