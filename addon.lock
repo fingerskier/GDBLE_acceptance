@@ -1,0 +1,4 @@
+source = "commit"
+repo = "https://github.com/Fantety/GDBLE"
+commit = "ecae959ef60b631b3538fad4745ddc482ade8740"
+source_sha256 = "eac97287ca3f62975d079b9e2b2f2c67984314d6f2f3282d0e9cacdcb6fc023e"
