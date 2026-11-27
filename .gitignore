@@ -8,3 +8,5 @@ godot/addons/
 godot/.godot/
 godot/app/pin.json
 godot/app/build_commit.txt
+godot/**/*.uid
+godot/**/*.import

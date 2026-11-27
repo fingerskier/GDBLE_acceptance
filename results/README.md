@@ -20,6 +20,7 @@ Export with `python3 tools/macos_export.py --godot <path to Godot binary>` (afte
 - Godot 4.2.2 has no `application/additional_plist_content` export option, so its export silently drops the string. Godot 4.3 and later (4.7.2 included) keep it. `tools/macos_export.py` exports, inserts the key from the preset only when it is missing, re-signs ad-hoc (`codesign --force --deep --sign -`), then verifies the signature and the key.
 - Re-signing without `--options runtime` drops the hardened runtime that Godot's export applies. Its library validation would otherwise refuse the addon's ad-hoc dylib.
 - **The baseline app is the Godot 4.7.2 export.** A 4.2.2 universal export copies only `libgdble.macos.x86_64.dylib` into `Contents/Frameworks`, so on Apple silicon it fails with "GDExtension dynamic library not found: addons/gdble/libgdble.macos.arm64.dylib". The 4.7.2 export bundles both dylibs and loads the extension. The project is still authored in 4.2.2, and all tests run on both engines.
+- A 4.2.2 `architecture="arm64"` export is no workaround: it fails with "Requested template binary godot_macos_release.arm64 not found", as the 4.2.2 macOS template is universal only.
 - 4.7.2 refuses a universal or arm64 export unless `rendering/textures/vram_compression/import_etc2_astc` is on; `godot/project.godot` enables it.
 - Every preset carries `include_filter="app/pin.json, app/build_commit.txt, addons/gdble/BUILD_INFO.json"`; the three files are inside the exported `.pck`.
-- Exporting with 4.7.2 writes untracked `*.uid` files and `godot/icon.svg.import`. Delete them before committing.
+- Exporting with 4.7.2 writes untracked `*.uid` files and `godot/icon.svg.import`. They are gitignored (`godot/**/*.uid`, `godot/**/*.import`).
