@@ -41,6 +41,14 @@ jobs:
           cmake -S peripheral/pico_w/tests -B build/host-tests
           cmake --build build/host-tests
           ctest --test-dir build/host-tests --output-on-failure
+      - name: Build and run host tests with ASan and UBSan
+        # PS_SANITIZE makes every sanitizer finding abort the test.
+        env:
+          UBSAN_OPTIONS: print_stacktrace=1
+        run: |
+          cmake -S peripheral/pico_w/tests -B build/host-tests-sanitize -DPS_SANITIZE=ON
+          cmake --build build/host-tests-sanitize
+          ctest --test-dir build/host-tests-sanitize --output-on-failure
 
   firmware:
     runs-on: ubuntu-latest
