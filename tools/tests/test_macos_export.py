@@ -1,11 +1,13 @@
 import contextlib
 import io
+import re
 import tempfile
 import unittest
 from pathlib import Path
 
 from tools.macos_export import (
     KEY,
+    REPO_ROOT,
     ExportError,
     Result,
     export_macos,
@@ -171,6 +173,28 @@ class ExportTests(unittest.TestCase):
                 with self.assertRaisesRegex(ExportError, "commit"):
                     self.run_export(runner)
                 self.assertEqual([c[0] for c in runner.calls], ["git"])
+
+
+class CommittedPresetsTests(unittest.TestCase):
+    """Pins the real godot/export_presets.cfg, to which P3 Task 8 adds presets."""
+
+    PRESETS = REPO_ROOT / "godot" / "export_presets.cfg"
+    PROVENANCE = {"app/pin.json", "app/build_commit.txt", "addons/gdble/BUILD_INFO.json"}
+
+    def test_macos_preset_yields_the_usage_string(self):
+        text = self.PRESETS.read_text(encoding="utf-8")
+        self.assertEqual(read_usage_string(text, "macOS"), "GDBLE Acceptance connects to the BLE reference peripheral.")
+
+    def test_every_preset_exports_the_provenance_files(self):
+        parts = re.split(r"(?m)^\[(preset\.\d+(?:\.options)?)\]\s*$", self.PRESETS.read_text(encoding="utf-8"))
+        presets = {header: body for header, body in zip(parts[1::2], parts[2::2]) if not header.endswith(".options")}
+        self.assertTrue(presets, "export_presets.cfg has no presets")
+        for header, body in presets.items():
+            with self.subTest(preset=header):
+                found = re.search(r'(?m)^include_filter="([^"]*)"\s*$', body)
+                self.assertIsNotNone(found, f"{header} has no include_filter")
+                included = {name.strip() for name in found.group(1).split(",")}
+                self.assertEqual(set(), self.PROVENANCE - included, f"{header} include_filter: {found.group(1)!r}")
 
 
 class MainTests(unittest.TestCase):
