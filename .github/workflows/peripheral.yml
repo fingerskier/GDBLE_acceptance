@@ -60,6 +60,10 @@ jobs:
         board: [pico_w, pico2_w]
     steps:
       - uses: actions/checkout@v4
+        with:
+          # A pull_request run would otherwise build GitHub's temporary merge commit, and the
+          # firmware revision would name a commit no one can check out.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
