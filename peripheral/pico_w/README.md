@@ -61,9 +61,13 @@ Pico 2 W, build it with `-DPICO_BOARD=pico2_w -DGDBLE_REF_NAME=btleplug-test-2`.
   Left empty, the default, it is the profile's `name`, `btleplug-test`. It can be at most 19
   bytes, because of the advertising data limit.
 - **The firmware revision** in the Device Information service is
-  `gdble-ref 1.0.0 (<git short sha>)`. The sha comes from `git rev-parse --short HEAD` when
-  CMake configures, and is `unknown` outside a git checkout. Re-run the configure step after
-  committing (the commands above always do) so the revision names the commit you built.
+  `gdble-ref 1.0.0 (<git short sha>)`, with `-dirty` after the sha when tracked files had
+  uncommitted changes. CMake sets it when it configures, from
+  `git describe --always --dirty --abbrev=7 --exclude=*`; outside a git checkout the sha is
+  `unknown`. Re-run the configure step after editing or committing (the commands above always
+  do), so the revision names what you built. CI builds its UF2 artifacts from the pushed
+  commit, or for a pull request from the PR's head commit, so their revision names a commit you
+  can check out.
 - **The DIS model string** is the board name, `pico_w` or `pico2_w`.
 
 The state layer's host tests:

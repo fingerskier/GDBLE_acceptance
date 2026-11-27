@@ -19,17 +19,19 @@ set(GDBLE_REF_NAME "" CACHE STRING
     "Advertised name and GAP device name; empty for the profile's name (the second unit uses btleplug-test-2)")
 if (GDBLE_REF_NAME)
     set(_gdble_name_note "'${GDBLE_REF_NAME}'")
-else()
-    set(_gdble_name_note "the profile's")
+else() # for the status message below
+    file(STRINGS "${CMAKE_CURRENT_LIST_DIR}/src/profile_values.h" _gdble_name_note REGEX "^#define PROFILE_NAME ")
+    string(REGEX REPLACE "^#define PROFILE_NAME \"(.*)\"$" "'\\1' (the profile's)" _gdble_name_note "${_gdble_name_note}")
 endif()
 
 # Firmware revision for the DIS: "gdble-ref <version> (<git short sha>)", fixed at
-# configure time. Outside a git checkout the sha is "unknown".
+# configure time. The sha gets a "-dirty" suffix when tracked files have uncommitted
+# changes. Tags are excluded, so it stays a bare sha. Outside a git checkout it is "unknown".
 set(GDBLE_REF_GIT_SHA "unknown")
 find_package(Git QUIET)
 if (GIT_FOUND)
     execute_process(
-        COMMAND "${GIT_EXECUTABLE}" rev-parse --short HEAD
+        COMMAND "${GIT_EXECUTABLE}" describe --always --dirty --abbrev=7 --exclude=*
         WORKING_DIRECTORY "${CMAKE_CURRENT_LIST_DIR}"
         RESULT_VARIABLE _gdble_git_result
         OUTPUT_VARIABLE _gdble_git_sha
