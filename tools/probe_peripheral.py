@@ -17,9 +17,13 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if __package__ in (None, ""):
-    # Run as a script, tools/ is first on sys.path and tools/profile.py would
-    # shadow the stdlib `profile` module. Put the repo root first instead.
-    sys.path.insert(0, str(REPO_ROOT))
+    # Run as a script: Python put tools/ first on sys.path, where tools/profile.py would
+    # shadow the stdlib `profile` module. Replace it with the repo root, so `tools.*`
+    # imports work and `profile` is the stdlib's. (Under -P there is no tools/ entry.)
+    if Path(sys.path[0]).resolve() == REPO_ROOT / "tools":
+        sys.path[0] = str(REPO_ROOT)
+    else:
+        sys.path.insert(0, str(REPO_ROOT))
 
 from bleak import BleakClient, BleakScanner  # noqa: E402
 from bleak.exc import BleakError  # noqa: E402
