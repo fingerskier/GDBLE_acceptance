@@ -7,13 +7,25 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#define PS_RW_MAX 256
-#define PS_LONG_MAX 512
-#define PS_NOTIFY_PAYLOAD_MAX 244
-#define PS_STREAM_LEN_MIN 4
-#define PS_STREAM_LEN_MAX 180
+#include "profile_values.h" /* generated from profile/profile.toml by tools/gen_profile.py */
+
+/* Sizes and limits from the profile's [limits]. */
+#define PS_RW_MAX PROFILE_LIMIT_RW_VALUE_SIZE
+#define PS_LONG_MAX PROFILE_LIMIT_LONG_VALUE_SIZE
+#define PS_NOTIFY_PAYLOAD_MAX PROFILE_LIMIT_NOTIFY_PAYLOAD_MAX
+#define PS_STREAM_LEN_MIN PROFILE_LIMIT_STREAM_LEN_MIN
+#define PS_STREAM_LEN_MAX PROFILE_LIMIT_STREAM_LEN_MAX
+/* ATT protocol error codes. */
 #define PS_ATT_ERR_INVALID_OFFSET 0x07
 #define PS_ATT_ERR_PREPARE_QUEUE_FULL 0x09
+
+/* The state keeps value lengths in uint16_t and the stream length in a uint8_t, and a stream
+ * payload starts with a u32 sequence number. */
+_Static_assert(PS_RW_MAX > 0 && PS_LONG_MAX > 0 && PS_NOTIFY_PAYLOAD_MAX > 0, "empty buffer");
+_Static_assert(PS_RW_MAX <= UINT16_MAX && PS_LONG_MAX <= UINT16_MAX && PS_NOTIFY_PAYLOAD_MAX <= UINT16_MAX,
+               "a buffer is too long for its uint16_t length");
+_Static_assert(4 <= PS_STREAM_LEN_MIN && PS_STREAM_LEN_MIN <= PS_STREAM_LEN_MAX && PS_STREAM_LEN_MAX <= UINT8_MAX,
+               "stream lengths must be 4 <= min <= max <= 255");
 
 enum {
     PS_ACT_START_PERIODIC = 1u << 0,

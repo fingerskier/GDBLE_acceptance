@@ -14,8 +14,14 @@ set(CMAKE_CXX_STANDARD 17)
 
 pico_sdk_init()
 
-set(GDBLE_REF_NAME "btleplug-test" CACHE STRING
-    "Advertised name and GAP device name (the second unit uses btleplug-test-2)")
+# Empty means the profile's name (profile/profile.toml, through src/profile_values.h).
+set(GDBLE_REF_NAME "" CACHE STRING
+    "Advertised name and GAP device name; empty for the profile's name (the second unit uses btleplug-test-2)")
+if (GDBLE_REF_NAME)
+    set(_gdble_name_note "'${GDBLE_REF_NAME}'")
+else()
+    set(_gdble_name_note "the profile's")
+endif()
 
 # Firmware revision for the DIS: "gdble-ref <version> (<git short sha>)", fixed at
 # configure time. Outside a git checkout the sha is "unknown".
@@ -34,7 +40,7 @@ if (GIT_FOUND)
     endif()
 endif()
 configure_file(src/version.h.in "${CMAKE_CURRENT_BINARY_DIR}/generated/version.h" @ONLY)
-message(STATUS "gdble_ref: name '${GDBLE_REF_NAME}', board '${PICO_BOARD}', revision 'gdble-ref ${PROJECT_VERSION} (${GDBLE_REF_GIT_SHA})'")
+message(STATUS "gdble_ref: name ${_gdble_name_note}, board '${PICO_BOARD}', revision 'gdble-ref ${PROJECT_VERSION} (${GDBLE_REF_GIT_SHA})'")
 
 add_executable(gdble_ref
     src/main.c
@@ -46,13 +52,15 @@ add_executable(gdble_ref
 set_source_files_properties(src/main.c src/peripheral_state.c PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra")
 
 target_include_directories(gdble_ref PRIVATE
-    "${CMAKE_CURRENT_LIST_DIR}/src"            # btstack_config.h, peripheral_state.h
+    "${CMAKE_CURRENT_LIST_DIR}/src"            # btstack_config.h, peripheral_state.h, profile_values.h
     "${CMAKE_CURRENT_BINARY_DIR}/generated"    # version.h
     )
 
 # The SDK already defines PICO_BOARD (the board name) for C; main.c uses it as the DIS
-# model string.
-target_compile_definitions(gdble_ref PRIVATE GDBLE_REF_NAME="${GDBLE_REF_NAME}")
+# model string. Without GDBLE_REF_NAME, main.c uses the profile's name.
+if (GDBLE_REF_NAME)
+    target_compile_definitions(gdble_ref PRIVATE GDBLE_REF_NAME="${GDBLE_REF_NAME}")
+endif()
 
 target_link_libraries(gdble_ref
     pico_stdlib

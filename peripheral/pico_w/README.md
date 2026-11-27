@@ -5,7 +5,9 @@ C firmware for the Raspberry Pi Pico W (RP2040) and Pico 2 W (RP2350). It advert
 btleplug's hardware suite and GDBLE's acceptance checks can run against it.
 
 - `profile/profile.toml` is the source of truth. `tools/gen_profile.py` generates
-  `src/profile.gatt` from it; don't edit the `.gatt` by hand.
+  `src/profile.gatt` (the GATT database) and `src/profile_values.h` (names, fixed values,
+  advertising fields, opcodes and limits) from it; don't edit either by hand. CI fails if they
+  are stale.
 - `src/peripheral_state.c` owns the behaviour and the test state. It is plain C and
   host-tested (`tests/`).
 - `src/main.c` is the BTstack glue: advertising, the GATT callbacks, timers, the serial log.
@@ -55,8 +57,9 @@ Each build directory ends up with `gdble_ref.uf2` (plus `.elf`, `.bin`, `.hex` a
 The third build is the second unit, used by the multi-device check. If the second unit is a
 Pico 2 W, build it with `-DPICO_BOARD=pico2_w -DGDBLE_REF_NAME=btleplug-test-2`.
 
-- **`GDBLE_REF_NAME`** (CMake cache variable, default `btleplug-test`) is the advertised name
-  and the GAP device name. It can be at most 19 bytes, because of the advertising data limit.
+- **`GDBLE_REF_NAME`** (CMake cache variable) is the advertised name and the GAP device name.
+  Left empty, the default, it is the profile's `name`, `btleplug-test`. It can be at most 19
+  bytes, because of the advertising data limit.
 - **The firmware revision** in the Device Information service is
   `gdble-ref 1.0.0 (<git short sha>)`. The sha comes from `git rev-parse --short HEAD` when
   CMake configures, and is `unknown` outside a git checkout. Re-run the configure step after

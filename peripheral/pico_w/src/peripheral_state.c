@@ -16,15 +16,15 @@ ps_effect_t ps_btleplug_command(ps_state_t *s, const uint8_t *data, uint16_t len
     ps_effect_t e = {0, 0};
     if (len == 0) return e;
     switch (data[0]) {
-    case 0x01: e.actions = PS_ACT_START_PERIODIC; break;
-    case 0x02: e.actions = PS_ACT_STOP_PERIODIC; break;
-    case 0x03: e.actions = PS_ACT_DISCONNECT_DELAYED; break;
-    case 0x04: s->alt_adv_pending = true; break;
-    case 0x05:
+    case PROFILE_OPCODE_BTLEPLUG_START_NOTIFICATIONS: e.actions = PS_ACT_START_PERIODIC; break;
+    case PROFILE_OPCODE_BTLEPLUG_STOP_NOTIFICATIONS: e.actions = PS_ACT_STOP_PERIODIC; break;
+    case PROFILE_OPCODE_BTLEPLUG_TRIGGER_DISCONNECT: e.actions = PS_ACT_DISCONNECT_DELAYED; break;
+    case PROFILE_OPCODE_BTLEPLUG_CHANGE_ADVERTISEMENTS: s->alt_adv_pending = true; break;
+    case PROFILE_OPCODE_BTLEPLUG_RESET_STATE:
         ps_reset(s);
         e.actions = PS_ACT_STOP_PERIODIC | PS_ACT_STOP_STREAM;
         break;
-    case 0x06:
+    case PROFILE_OPCODE_BTLEPLUG_SET_NOTIFICATION_PAYLOAD:
         if (len > 1) {
             uint16_t n = (uint16_t)(len - 1);
             if (n > PS_NOTIFY_PAYLOAD_MAX) n = PS_NOTIFY_PAYLOAD_MAX;
@@ -41,7 +41,7 @@ ps_effect_t ps_gdble_command(ps_state_t *s, const uint8_t *data, uint16_t len) {
     ps_effect_t e = {0, 0};
     if (len == 0) return e;
     switch (data[0]) {
-    case 0x01:
+    case PROFILE_OPCODE_GDBLE_STREAM_START:
         if (len >= 4) {
             uint16_t interval = (uint16_t)(data[1] | (data[2] << 8));
             uint8_t n = data[3];
@@ -54,11 +54,11 @@ ps_effect_t ps_gdble_command(ps_state_t *s, const uint8_t *data, uint16_t len) {
             e.actions = PS_ACT_START_STREAM;
         }
         break;
-    case 0x02:
+    case PROFILE_OPCODE_GDBLE_STREAM_STOP:
         s->stream_active = false;
         e.actions = PS_ACT_STOP_STREAM;
         break;
-    case 0x03:
+    case PROFILE_OPCODE_GDBLE_GO_SILENT:
         if (len >= 3) {
             uint16_t secs = (uint16_t)(data[1] | (data[2] << 8));
             if (secs != 0) {
