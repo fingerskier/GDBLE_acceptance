@@ -13,8 +13,8 @@ extends Node
 ##
 ## Each call returns {ok, id, phase, value, error, event}. `event` is the terminal event and
 ## `error` its error dictionary, so GDBLE codes pass through unchanged. A call whose terminal event
-## doesn't arrive within timeout_s (virtual seconds) gives ok = false and error.code =
-## "HARNESS_TIMEOUT", with phase the last one seen for the request.
+## doesn't arrive within timeout_s (virtual seconds, CALL_TIMEOUT_S by default) gives ok = false
+## and error.code = "HARNESS_TIMEOUT", with phase the last one seen for the request.
 ##
 ## A client serves one Manager for its lifetime: IDs are unique only within their Manager, and
 ## the ledger counts one ID space. Discovery is deduplicated for a Manager's lifetime, so a check
@@ -36,6 +36,12 @@ const VirtualClock = preload("res://checks/virtual_clock.gd")
 
 const HARNESS_TIMEOUT := "HARNESS_TIMEOUT"
 const PERIPHERAL_NOT_FOUND := "PERIPHERAL_NOT_FOUND"
+## GDBLE's one deadline: CoreOptions.operation_timeout in src/core.rs, which `guarded` applies to
+## initialize, the scan's start and stop, every device operation and notifications.
+const GDBLE_DEADLINE_S := 30.0
+## The default wait for a call's terminal event. Spec 7.4 makes it longer than GDBLE's deadline,
+## so an operation that stalls ends with GDBLE's TIMEOUT, not HARNESS_TIMEOUT.
+const CALL_TIMEOUT_S := 35.0
 ## The ledger source of what the Manager delivers.
 const MANAGER_SOURCE := "manager"
 ## The operations a Manager owns: their events come from the Manager.
@@ -93,7 +99,7 @@ func watch(device: RefCounted) -> void:
 	_watched[address] = "device " + address
 	device.connect(&"ble_event", _on_device_event.bind(_watched[address]), CONNECT_DEFERRED)
 
-func initialize(timeout_s := 10.0) -> Dictionary:
+func initialize(timeout_s := CALL_TIMEOUT_S) -> Dictionary:
 	var id: int = manager.initialize()
 	return await _request(id, &"initialize", MANAGER_SOURCE, timeout_s)
 
@@ -101,6 +107,7 @@ func initialize(timeout_s := 10.0) -> Dictionary:
 ## satisfies `matcher`, and returns it as `value`. The scan is then stopped unless keep_scanning,
 ## which leaves it to stop_scan(). Without a match, ok is false and the scan is stopped: error is
 ## the scan's own if it failed, PERIPHERAL_NOT_FOUND if it ended, HARNESS_TIMEOUT after timeout_s.
+## Its 10 s default is the discovery window (spec 7.5, T02), not a backstop for a terminal event.
 ## (GDScript reserves `match`, the brief's name for the first parameter.)
 func scan_until(matcher: Callable, timeout_s := 10.0, scan_seconds := 0.0, keep_scanning := false) -> Dictionary:
 	var id: int = manager.start_scan(scan_seconds)
@@ -130,7 +137,7 @@ func scan_until(matcher: Callable, timeout_s := 10.0, scan_seconds := 0.0, keep_
 
 ## Stops the running scan and returns its terminal event: value "stopped", or "timeout" when it
 ## had ended on its own first. With no scan to stop, ok is true with id 0 and value null.
-func stop_scan(timeout_s := 5.0) -> Dictionary:
+func stop_scan(timeout_s := CALL_TIMEOUT_S) -> Dictionary:
 	var id: int = manager.stop_scan()
 	if id == 0:
 		# Nothing runs, but this client's last scan may have ended without being reported.
@@ -150,7 +157,7 @@ func stop_scan(timeout_s := 5.0) -> Dictionary:
 ## get_or_create_device(address), watch() and connect_async(). `value` is the BleDevice, or null
 ## when the Manager refused the address: the result then carries the resolve_device failure that
 ## get_or_create_device() reported in place of an ID.
-func connect_device(address: String, timeout_s := 35.0) -> Dictionary:
+func connect_device(address: String, timeout_s := CALL_TIMEOUT_S) -> Dictionary:
 	var device = manager.get_or_create_device(address)
 	if device == null:
 		var wait_id := _open_wait(timeout_s)
@@ -166,35 +173,35 @@ func connect_device(address: String, timeout_s := 35.0) -> Dictionary:
 	result.value = device
 	return result
 
-func discover(device, timeout_s := 30.0) -> Dictionary:
+func discover(device, timeout_s := CALL_TIMEOUT_S) -> Dictionary:
 	watch(device)
 	var id: int = device.discover_services()
 	return await _request(id, &"discover_services", _source(device), timeout_s)
 
-func read(device, service_uuid: String, characteristic_uuid: String, timeout_s := 30.0) -> Dictionary:
+func read(device, service_uuid: String, characteristic_uuid: String, timeout_s := CALL_TIMEOUT_S) -> Dictionary:
 	watch(device)
 	var id: int = device.read_characteristic(service_uuid, characteristic_uuid)
 	return await _request(id, &"read", _source(device), timeout_s)
 
-func write(device, service_uuid: String, characteristic_uuid: String, data: PackedByteArray, with_response: bool, timeout_s := 30.0) -> Dictionary:
+func write(device, service_uuid: String, characteristic_uuid: String, data: PackedByteArray, with_response: bool, timeout_s := CALL_TIMEOUT_S) -> Dictionary:
 	watch(device)
 	var id: int = device.write_characteristic(service_uuid, characteristic_uuid, data, with_response)
 	return await _request(id, &"write", _source(device), timeout_s)
 
 ## value is null, or "already_subscribed".
-func subscribe(device, service_uuid: String, characteristic_uuid: String, timeout_s := 30.0) -> Dictionary:
+func subscribe(device, service_uuid: String, characteristic_uuid: String, timeout_s := CALL_TIMEOUT_S) -> Dictionary:
 	watch(device)
 	var id: int = device.subscribe_characteristic(service_uuid, characteristic_uuid)
 	return await _request(id, &"subscribe", _source(device), timeout_s)
 
 ## value is null, or "already_unsubscribed".
-func unsubscribe(device, service_uuid: String, characteristic_uuid: String, timeout_s := 30.0) -> Dictionary:
+func unsubscribe(device, service_uuid: String, characteristic_uuid: String, timeout_s := CALL_TIMEOUT_S) -> Dictionary:
 	watch(device)
 	var id: int = device.unsubscribe_characteristic(service_uuid, characteristic_uuid)
 	return await _request(id, &"unsubscribe", _source(device), timeout_s)
 
 ## BleDevice.disconnect(). value is null, or "already_disconnected".
-func disconnect_device(device, timeout_s := 10.0) -> Dictionary:
+func disconnect_device(device, timeout_s := CALL_TIMEOUT_S) -> Dictionary:
 	watch(device)
 	var id := _submit_disconnect(device)
 	return await _request(id, &"disconnect", _source(device), timeout_s)
@@ -203,7 +210,7 @@ func disconnect_device(device, timeout_s := 10.0) -> Dictionary:
 ## manager.disconnect_device(address) or a second initialize(), from the ID its GDBLE method
 ## returned. `device` is the BleDevice the request went to, or null for the Manager. Call it
 ## before any other await after the request.
-func await_request(id: int, operation: StringName, device: RefCounted = null, timeout_s := 30.0) -> Dictionary:
+func await_request(id: int, operation: StringName, device: RefCounted = null, timeout_s := CALL_TIMEOUT_S) -> Dictionary:
 	var source := MANAGER_SOURCE
 	if device != null:
 		watch(device)

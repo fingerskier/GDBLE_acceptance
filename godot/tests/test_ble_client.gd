@@ -134,6 +134,23 @@ func test_notifications_routed_by_key() -> bool:
 	await _finish()
 	return true
 
+## Spec 7.4: a call waits longer than GDBLE's own 30 s deadline, so a stalled operation reports
+## GDBLE's TIMEOUT before the harness gives up. scan_until's timeout is a discovery window instead.
+func test_call_timeouts_exceed_gdble_deadline() -> bool:
+	check(BleClient.CALL_TIMEOUT_S > BleClient.GDBLE_DEADLINE_S,
+		"CALL_TIMEOUT_S (%s) exceeds GDBLE_DEADLINE_S (%s)" % [BleClient.CALL_TIMEOUT_S, BleClient.GDBLE_DEADLINE_S])
+	# As a Script resource: BleClient itself reads as a class, whose methods need an instance.
+	var client_script: Script = load("res://checks/ble_client.gd")
+	var defaults := {}
+	for method in client_script.get_script_method_list():
+		defaults[String(method.name)] = method.default_args
+	for method_name in ["initialize", "stop_scan", "connect_device", "discover", "read", "write", "subscribe",
+			"unsubscribe", "disconnect_device", "await_request"]:
+		var values: Array = defaults.get(method_name, [])
+		check(not values.is_empty() and values[-1] == BleClient.CALL_TIMEOUT_S,
+			"%s() waits CALL_TIMEOUT_S by default; its default arguments are %s" % [method_name, values])
+	return true
+
 ## Builds a fresh rig: a clock at TIME_SCALE, one peripheral, a manager and a client.
 func _start() -> void:
 	check(FakeBle.Manager.live_count == 0, "a FakeBle manager from an earlier test is still alive (live: %d)" % FakeBle.Manager.live_count)
