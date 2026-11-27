@@ -84,6 +84,28 @@ func test_services_missing_char_and_flag() -> bool:
 	check(not CheckAnalysis.compare_services(services).is_empty(), "an upper-case UUID is a problem")
 	return true
 
+func test_unexpected_service_and_malformed_uuids() -> bool:
+	var services := _services()
+	services.append({"uuid": "0000beef-0000-1000-8000-00805f9b34fb", "characteristics": []})
+	var problems := CheckAnalysis.compare_services(services)
+	check(problems.size() == 1 and problems[0] == "unexpected service 0000beef-0000-1000-8000-00805f9b34fb", "an extra service is one problem: %s" % [problems])
+	# A malformed UUID is named, never silently treated as absent (here the optional service).
+	services = _services()
+	var included := _service(services, "included")
+	included.uuid = String(included.uuid).replace("-", "")
+	problems = CheckAnalysis.compare_services(services)
+	check(problems.has("malformed uuid " + included.uuid), "a non-hyphenated service UUID is named: %s" % [problems])
+	services = _services()
+	_service(services, "rw").characteristics[0].uuid = String(ProfileGen.CHARS["rw/static_read"].uuid).replace("-", "")
+	problems = CheckAnalysis.compare_services(services)
+	check(problems.has("malformed uuid " + String(ProfileGen.CHARS["rw/static_read"].uuid).replace("-", "")), "a non-hyphenated characteristic UUID is named: %s" % [problems])
+	services = _services()
+	var control := _service(services, "control")
+	control.uuid = String(control.uuid).to_upper()
+	problems = CheckAnalysis.compare_services(services)
+	check(problems.has("malformed uuid " + control.uuid), "an upper-case service UUID is named: %s" % [problems])
+	return true
+
 func test_secondary_optional() -> bool:
 	var services := _services()
 	check(CheckAnalysis.services_detail(services).secondary_present == true, "the secondary service is present")

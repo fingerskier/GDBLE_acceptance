@@ -10,6 +10,8 @@ const GAP_SERVICE := "00001800-0000-1000-8000-00805f9b34fb"
 const GATT_SERVICE := "00001801-0000-1000-8000-00805f9b34fb"
 const PROPERTY_FLAGS: Array[String] = ["read", "write", "write_without_response", "notify", "indicate"]
 
+static var _uuid_pattern: RegEx
+
 ## The little-endian u32 at `offset`, or 0 if the data is too short.
 static func u32_le(data: PackedByteArray, offset := 0) -> int:
 	if offset < 0 or data.size() < offset + 4:
@@ -59,14 +61,15 @@ static func match_advert(info: Dictionary, expect_alternate := false) -> PackedS
 ## with the same five property flags. A standard service (SERVICE_ORIGIN "standard", such as the
 ## Device Information Service) may serve more than the profile lists, so there every listed
 ## characteristic must be present with equal flags and extras are allowed. UUIDs must be
-## lowercase and hyphenated.
+## lowercase 8-4-4-4-12 hex, else a "malformed uuid" line. A service outside the profile that
+## is not GAP/GATT is an "unexpected service".
 static func compare_services(services: Array) -> PackedStringArray:
 	var problems := PackedStringArray()
 	var by_uuid := {}
 	for service: Dictionary in services:
 		var uuid: String = service.get("uuid", "")
-		if uuid != uuid.to_lower():
-			problems.append("service %s is not a lowercase UUID" % uuid)
+		if not _is_uuid(uuid):
+			problems.append("malformed uuid %s" % uuid)
 		by_uuid[uuid.to_lower()] = service
 	for service_name: String in ProfileGen.SERVICES:
 		var uuid: String = ProfileGen.SERVICES[service_name]
@@ -75,6 +78,12 @@ static func compare_services(services: Array) -> PackedStringArray:
 				problems.append("primary service %s (%s) is missing" % [service_name, uuid])
 			continue
 		_compare_service(service_name, by_uuid[uuid], problems)
+	var known := {GAP_SERVICE: true, GATT_SERVICE: true}
+	for service_name: String in ProfileGen.SERVICES:
+		known[ProfileGen.SERVICES[service_name]] = true
+	for uuid: String in by_uuid:
+		if not known.has(uuid):
+			problems.append("unexpected service %s" % uuid)
 	return problems
 
 ## What compare_services tolerates, for a check to record: {secondary_present, ignored (the
@@ -109,8 +118,8 @@ static func _compare_service(service_name: String, service: Dictionary, problems
 	var found := {}
 	for characteristic: Dictionary in service.get("characteristics", []):
 		var uuid: String = characteristic.get("uuid", "")
-		if uuid != uuid.to_lower():
-			problems.append("%s: characteristic %s is not a lowercase UUID" % [service_name, uuid])
+		if not _is_uuid(uuid):
+			problems.append("malformed uuid %s" % uuid)
 		found[uuid.to_lower()] = characteristic
 	var listed := {}
 	for key: String in ProfileGen.CHARS:
@@ -130,6 +139,11 @@ static func _compare_service(service_name: String, service: Dictionary, problems
 		for uuid: String in found:
 			if not listed.has(uuid):
 				problems.append("%s: unexpected characteristic %s" % [service_name, uuid])
+
+static func _is_uuid(uuid: String) -> bool:
+	if _uuid_pattern == null:
+		_uuid_pattern = RegEx.create_from_string("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+	return _uuid_pattern.search(uuid) != null
 
 static func _listed_uuids(service_uuid: String) -> Dictionary:
 	var listed := {}
