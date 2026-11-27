@@ -19,8 +19,13 @@ from urllib.parse import urlparse
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if __package__ in (None, ""):
-    # Run as a script, put the repo root first so `tools.*` imports resolve.
-    sys.path.insert(0, str(REPO_ROOT))
+    # Run as a script: Python put tools/ first on sys.path, where tools/profile.py would
+    # shadow the stdlib `profile` module. Replace it with the repo root, so `tools.*`
+    # imports work and `profile` is the stdlib's. (Under -P there is no tools/ entry.)
+    if Path(sys.path[0]).resolve() == REPO_ROOT / "tools":
+        sys.path[0] = str(REPO_ROOT)
+    else:
+        sys.path.insert(0, str(REPO_ROOT))
 
 from tools.addon_lock import AddonLock, load_lock  # noqa: E402
 

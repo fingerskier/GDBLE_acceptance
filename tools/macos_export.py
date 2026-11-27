@@ -20,6 +20,14 @@ from pathlib import Path
 from typing import Callable, NamedTuple
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+if __package__ in (None, ""):
+    # Run as a script: Python put tools/ first on sys.path, where tools/profile.py would
+    # shadow the stdlib `profile` module. Replace it with the repo root, so `tools.*`
+    # imports work and `profile` is the stdlib's. (Under -P there is no tools/ entry.)
+    if Path(sys.path[0]).resolve() == REPO_ROOT / "tools":
+        sys.path[0] = str(REPO_ROOT)
+    else:
+        sys.path.insert(0, str(REPO_ROOT))
 KEY = "NSBluetoothAlwaysUsageDescription"
 DEFAULT_PROJECT = REPO_ROOT / "godot"
 DEFAULT_APP = REPO_ROOT / "build" / "macos" / "GDBLE Acceptance.app"

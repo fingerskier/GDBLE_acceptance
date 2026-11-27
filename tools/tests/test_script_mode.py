@@ -8,7 +8,10 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 TOOLS = REPO_ROOT / "tools"
-SCRIPTS = ("gen_profile.py", "verify_btleplug_profile.py", "probe_peripheral.py")
+SCRIPTS = (
+    "gen_profile.py", "verify_btleplug_profile.py", "probe_peripheral.py",
+    "fetch_addon.py", "sync_explorer.py", "macos_export.py",
+)
 
 # Runs a script as `python3 tools/<script> --help` would, then reports what its start-up code
 # left on sys.path. The run stops at --help or, for the probe without bleak, at `import bleak`;
