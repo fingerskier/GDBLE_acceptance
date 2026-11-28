@@ -282,6 +282,29 @@ func test_second_client_on_one_manager_is_refused() -> bool:
 	check(FakeBle.Manager.live_count == 0, "the FakeBle manager outlived the test (live: %d)" % FakeBle.Manager.live_count)
 	return true
 
+## R-P3-17: a client the runner abandons is frozen for good. A call in flight never returns, even
+## once its terminal event arrives and even if the client's signals are unblocked; a later call
+## submits nothing and never returns either.
+func test_frozen_client_parks_its_calls() -> bool:
+	_start()
+	var device = await _connect()
+	var static_read := _uuids("rw/static_read")
+	var returned := []
+	var in_flight := func(): returned.append(await client.read(device, static_read[0], static_read[1]))
+	in_flight.call()
+	client.freeze()
+	var requests_before: int = device._ids._last
+	var later := func(): returned.append(await client.read(device, static_read[0], static_read[1]))
+	later.call()
+	check(device._ids._last == requests_before, "a frozen client submits nothing: %d new requests" % (device._ids._last - requests_before))
+	client.set_block_signals(false) # Nothing unfreezes a frozen client.
+	await clock.sleep(2.0) # The read in flight gets its terminal event meanwhile.
+	check(client.is_frozen(), "the client stays frozen")
+	check(returned.is_empty(), "no call of a frozen client returned: %s" % [returned])
+	check(client.ledger.violations().is_empty(), "the read in flight still got its one terminal event: %s" % [client.ledger.violations()])
+	await _finish()
+	return true
+
 ## Builds a fresh rig: a clock at TIME_SCALE, one peripheral, a manager and a client.
 func _start() -> void:
 	check(FakeBle.Manager.live_count == 0, "a FakeBle manager from an earlier test is still alive (live: %d)" % FakeBle.Manager.live_count)

@@ -6,23 +6,28 @@ extends RefCounted
 ##
 ## One BLE manager at a time (R-P3-7). The context owns the session's manager and its client.
 ## fresh_client() and every replacement free the old client and manager, and wait until both are
-## gone, before manager_factory makes another. For an uninitialized manager call
-## fresh_client(false), never manager_factory itself, which would leave two alive.
+## gone, before manager_factory makes another. The session keeps a dying manager until it is gone,
+## so a run abandoned mid-free leaves it as the orphan the replacement waits for. For an
+## uninitialized manager call fresh_client(false), never manager_factory itself, which would leave
+## two alive.
 ##
 ## Steps (R-P3-17). The runner gives each step of a run (discovery, a repeat's preparation, the
-## repeat itself) a context of its own, made by for_step(). It shares the session's state, and its
-## clock and helpers wait through a Scope node of that step. When the runner abandons a step (a
-## timeout or cancel()), it retires the step's context and freezes the session's client. From then
-## on nothing that waits through them returns: not the frozen client's calls, not the step clock's
-## sleeps, not the stale context's helpers. The stale context's client, manager, device and
-## manager_factory read null, so code that resumes some other way still can't reach the client or
-## manager that replaced the old ones. On Godot 4.2.2 every coroutine dropped this way leaks a few
-## objects until exit ("ObjectDB instances leaked at exit"); 4.7.2 frees them.
+## repeat itself) a context of its own, made by for_step(). It shares the session's client, manager
+## and device, works on copies of the rest, and its clock and helpers wait through a Scope node of
+## that step. When the runner abandons a step (a timeout or cancel()), it retires the step's context
+## and freezes the session's client. From then on nothing that waits through them returns: not the
+## frozen client's calls (which submit nothing more, even through a reference kept from before),
+## not the step clock's sleeps or timers, not the stale context's helpers. The stale context reads
+## null for its client, manager, device and manager_factory, and empty for its data, so code that
+## resumes some other way can't reach the session or the client and manager that replaced the old
+## ones. On Godot 4.2.2 every coroutine parked or dropped this way leaks a few objects until exit
+## ("ObjectDB instances leaked at exit"); 4.7.2 frees them.
 
 ## Never emitted: a stale context's helpers wait on it forever.
 signal _never
 
 const BleClient = preload("res://checks/ble_client.gd")
+const EventLedger = preload("res://checks/event_ledger.gd")
 const VirtualClock = preload("res://checks/virtual_clock.gd")
 const ProfileGen = preload("res://checks/profile_gen.gd")
 const _CheckContext = preload("res://checks/check_context.gd")
@@ -62,35 +67,42 @@ var _session: _CheckContext
 var _scope: Scope
 var _stale := false
 
-## A context for one step of a run, sharing this session's state (R-P3-17). Its clock and helpers
-## wait through `step_scope`, a node in the tree; retire() ends them.
+## A context for one step of a run, sharing this session's client, manager and device (R-P3-17).
+## Its peripheral, second, peripheral_info and retired_ledgers are copies, so nothing a step keeps
+## can change the session's. Its clock and helpers wait through `step_scope`, a node in the tree;
+## retire() ends them.
 func for_step(step_scope: Scope) -> _CheckContext:
 	var session := _session_or_self()
 	var step := _CheckContext.new()
 	step._session = session
 	step._scope = step_scope
-	step.client = session.client
-	step.manager = session.manager
+	step.client = _alive(session.client)
+	step.manager = _alive(session.manager)
 	step.device = session.device
 	step.clock = ScopedClock.new(session.clock, step_scope)
-	step.peripheral = session.peripheral
-	step.second = session.second
+	step.peripheral = session.peripheral.duplicate(true)
+	step.second = session.second.duplicate(true)
 	step.manager_factory = session.manager_factory
-	step.peripheral_info = session.peripheral_info
+	step.peripheral_info = session.peripheral_info.duplicate(true)
 	step.name = session.name
 	step.name2 = session.name2
 	step.host = session.host
-	step.retired_ledgers = session.retired_ledgers
+	step.retired_ledgers = session.retired_ledgers.duplicate()
 	return step
 
-## Ends a step context: it goes stale, and its scope freezes and is freed, so nothing waiting
-## through it returns (R-P3-17).
+## Ends a step context: it goes stale, its scope freezes and is freed, so nothing waiting through
+## it returns, and it lets go of everything the session can see (R-P3-17).
 func retire() -> void:
 	_stale = true
 	client = null
 	manager = null
 	device = null
 	manager_factory = Callable()
+	host = null
+	peripheral = {}
+	second = {}
+	peripheral_info = {}
+	retired_ledgers = []
 	if is_instance_valid(_scope):
 		_scope.set_block_signals(true)
 		_scope.queue_free()
@@ -98,13 +110,14 @@ func retire() -> void:
 func is_stale() -> bool:
 	return _stale
 
-## Freezes this session's client, so that none of its calls returns, and frees it. The manager
-## stays, for its owner's teardown or the next helper's replacement (R-P3-7, R-P3-17).
+## Freezes this session's client for good (BleClient.freeze()): none of its calls returns, and none
+## submits anything more. Then frees it. The manager stays, for its owner's teardown or the next
+## helper's replacement, which waits until it is gone (R-P3-7, R-P3-17).
 func abandon_client() -> void:
 	if is_instance_valid(client):
-		client.set_block_signals(true)
+		client.freeze()
 		client.queue_free()
-	_adopt(null, manager, null)
+	_adopt(null, _alive(manager), null)
 
 ## "svc/chr" -> [service UUID, characteristic UUID], from ProfileGen.CHARS.
 func uuids(key: String) -> Array:
@@ -204,22 +217,28 @@ func free_client(retired: BleClient) -> void:
 	await _halt_if_stale()
 	if not is_instance_valid(retired):
 		return
-	var retired_manager: Node = retired.manager
+	var retired_manager = retired.manager
 	if is_instance_valid(retired_manager):
 		await retired.stop_scan()
 		for each in retired_manager.get_connected_devices():
 			await retired.disconnect_device(each)
 		await _halt_if_stale()
-	retired_ledgers.append(retired.ledger)
-	if retired == client:
-		_adopt(null, null, null)
+	_keep_ledger(retired.ledger)
+	var was_session_client := retired == client
+	# The session keeps the dying client and manager until both are gone: if the run is abandoned
+	# meanwhile, the manager stays the session's orphan, and the replacement waits for it (R-P3-7).
 	await _free_nodes([retired, retired_manager])
+	if was_session_client:
+		_adopt(null, null, null)
 
 func _session_or_self() -> _CheckContext:
 	return self if _session == null else _session
 
-## Sets the session's client, manager and device, here and in the session.
+## Sets the session's client, manager and device, here and in the session. A stale context
+## changes nothing.
 func _adopt(new_client: BleClient, new_manager: Node, new_device) -> void:
+	if _stale:
+		return
 	client = new_client
 	manager = new_manager
 	device = new_device
@@ -241,13 +260,25 @@ func _make_client() -> bool:
 	_adopt(made_client, made, null)
 	return true
 
-## Frees the session's manager when no client serves it any more, as after the runner's cancel().
+## Adds a ledger to retired_ledgers, here and in the session.
+func _keep_ledger(ledger: EventLedger) -> void:
+	retired_ledgers.append(ledger)
+	if _session != null:
+		_session.retired_ledgers.append(ledger)
+
+## Frees the session's manager when no client serves it any more, as after the runner's cancel()
+## or a timeout. The session keeps it until it is gone (R-P3-7).
 func _free_orphan() -> void:
-	if is_instance_valid(client) or not is_instance_valid(manager):
+	if is_instance_valid(client):
 		return
-	var orphan := manager
+	if is_instance_valid(manager):
+		await _free_nodes([manager])
 	_adopt(null, null, null)
-	await _free_nodes([orphan])
+
+## `node`, or null once it has been freed. The session can still name a manager whose free finished
+## after the run that started it was abandoned, and a freed object can't go into a typed field.
+func _alive(node) -> Node:
+	return node if is_instance_valid(node) else null
 
 ## Frees `nodes` and waits until all of them are gone, since a new manager may exist only after the
 ## old one's free, which blocks for a native BluetoothManager (R-P3-7). It queues the frees: a
@@ -312,11 +343,15 @@ class Scope extends Node:
 		await woke
 
 
-## A step context's clock: the session clock's time and timers, with sleeps that wait through the
+## A step context's clock: the session clock's time, with sleeps and timers that wait through the
 ## step's scope, so they end with the step.
 class ScopedClock extends VirtualClock:
 	## Never emitted: a sleep begun after its step ended waits on it forever.
 	signal _never
+
+	## Real seconds before the timer create_timer() hands out would fire on its own: far beyond any
+	## run, so only the step fires it.
+	const HELD_S := 1.0e9
 
 	var _source: VirtualClock
 	var _scope: Scope
@@ -329,13 +364,32 @@ class ScopedClock extends VirtualClock:
 	func now_ms() -> int:
 		return _source.now_ms()
 
+	## A timer whose timeout comes after `seconds` of virtual time while the step lasts, and never
+	## once it has ended (R-P3-17). The step's scope emits it, so it never fires early either.
+	## (VirtualClock's own timer may fire up to a frame early.)
 	func create_timer(seconds: float) -> SceneTreeTimer:
-		return _source.create_timer(seconds)
+		var held := (Engine.get_main_loop() as SceneTree).create_timer(HELD_S)
+		_fire_at(held, now_ms() + ceili(maxf(seconds, 0.0) * 1000.0))
+		return held
+
+	## Emits `held`'s timeout at virtual time `deadline_ms`, through the step's scope. It waits a
+	## timer pass first: a timer of no time must fire after create_timer() returned and its caller
+	## waits on it, not inside the call.
+	func _fire_at(held: SceneTreeTimer, deadline_ms: int) -> void:
+		if not _live():
+			await _never
+		await _scope.frame()
+		await sleep((deadline_ms - now_ms()) / 1000.0)
+		held.timeout.emit()
 
 	func sleep(seconds: float) -> void:
 		var deadline := now_ms() + ceili(maxf(seconds, 0.0) * 1000.0)
 		while now_ms() < deadline:
-			if not is_instance_valid(_scope) or _scope.is_blocking_signals() or _scope.is_queued_for_deletion():
+			if not _live():
 				await _never
 			_source.create_timer((deadline - now_ms()) / 1000.0).timeout.connect(_scope.wake)
 			await _scope.woke
+
+	## Whether the step still lasts: its scope is neither frozen nor freed.
+	func _live() -> bool:
+		return is_instance_valid(_scope) and not _scope.is_blocking_signals() and not _scope.is_queued_for_deletion()

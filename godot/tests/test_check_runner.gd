@@ -143,6 +143,108 @@ class LateTerminalCheck extends "res://checks/acceptance_check.gd":
 		return CheckResult.fail("READ_FAILED")
 
 
+## Frees the session's client and manager as T01 and T02 do (free_client()), and is abandoned
+## while that free is still in flight: its deadline fires in the same timer pass, as a re-armed
+## deadline timer later in the timer list would. White-box: it calls the runner's deadline handler.
+class FreeAtDeadlineCheck extends "res://checks/acceptance_check.gd":
+	var runner: Node
+	var freed_in_flight := false
+
+	func _init(check_runner: Node) -> void:
+		id = "T02"
+		requires = PackedStringArray(["peripheral"])
+		start_state = &"disconnected"
+		repeat = 1
+		timeout_s = 60.0
+		runner = check_runner
+
+	func run(ctx: CheckContext) -> CheckResult:
+		await ctx.clock.sleep(1.0) # Resumes inside the timer pass.
+		ctx.free_client(ctx.client) # Runs until its first frame wait, after queue_free().
+		freed_in_flight = true
+		runner._step.deadline_ms = 0
+		runner._on_deadline(runner._generation)
+		await ctx.clock.sleep(100.0)
+		return CheckResult.ok()
+
+
+## Keeps ctx.client and ctx.device, then waits on ctx.clock.create_timer(); if it resumes, it reads
+## through the client it kept.
+class TimerCheck extends "res://checks/acceptance_check.gd":
+	var wait_s := 0.0
+	var resumed := false
+	var elapsed_ms := -1
+
+	func _init(check_id: String, limit_s: float, wait_for_s: float) -> void:
+		id = check_id
+		requires = PackedStringArray(["peripheral"])
+		repeat = 1
+		timeout_s = limit_s
+		wait_s = wait_for_s
+
+	func run(ctx: CheckContext) -> CheckResult:
+		var kept: BleClient = ctx.client
+		var kept_device = ctx.device
+		var started := ctx.clock.now_ms()
+		await ctx.clock.create_timer(wait_s).timeout
+		resumed = true
+		elapsed_ms = ctx.clock.now_ms() - started
+		if is_instance_valid(kept) and kept_device != null:
+			var static_read := ctx.uuids("rw/static_read")
+			await kept.read(kept_device, static_read[0], static_read[1])
+		return CheckResult.ok()
+
+
+## Abandons its own run (white-box: its deadline, as if it fired in this timer pass), then tries
+## what a stale run might: a call through the client it kept, writes to its context's data and to
+## references it kept from before, and a wait on ctx.clock.create_timer().
+class StaleReachCheck extends "res://checks/acceptance_check.gd":
+	var runner: Node
+	## Requests the kept client submitted after the abandonment.
+	var submitted := -1
+	var write_returned := false
+	var timer_resumed := false
+
+	func _init(check_runner: Node) -> void:
+		id = "T05"
+		requires = PackedStringArray(["peripheral"])
+		repeat = 1
+		timeout_s = 60.0
+		runner = check_runner
+
+	func run(ctx: CheckContext) -> CheckResult:
+		var kept: BleClient = ctx.client
+		var kept_device = ctx.device
+		var kept_peripheral: Dictionary = ctx.peripheral
+		var kept_info: Dictionary = ctx.peripheral_info
+		var kept_ledgers: Array = ctx.retired_ledgers
+		runner._step.deadline_ms = 0
+		runner._on_deadline(runner._generation)
+		# FakeBle's request IDs, which the manager and its devices share: one per request made.
+		var requests = kept_device._ids
+		var before: int = requests._last
+		var control := ctx.uuids("control/control_point")
+		var write_call = kept.call(&"write", kept_device, control[0], control[1],
+			PackedByteArray([ProfileGen.OPCODES.btleplug.reset_state]), true)
+		submitted = requests._last - before
+		_note_return(write_call)
+		ctx.peripheral["address"] = "stale"
+		ctx.second["name"] = "stale"
+		ctx.peripheral_info["fw"] = "stale"
+		ctx.retired_ledgers.append(null)
+		kept_peripheral["name"] = "stale"
+		kept_info["board"] = "stale"
+		kept_ledgers.append(null)
+		await ctx.clock.create_timer(0.5).timeout
+		timer_resumed = true
+		return CheckResult.ok()
+
+	func _note_return(call_state) -> void:
+		if call_state is Object and call_state.has_signal(&"completed"):
+			await call_state.completed
+		write_returned = true
+
+
 ## Swaps in a fresh client and manager, as T02 does, scans with it and frees it.
 class FreshClientCheck extends "res://checks/acceptance_check.gd":
 	var kinds: Array = []
@@ -389,6 +491,60 @@ func test_fresh_client_keeps_one_manager() -> bool:
 		"every manager was made after the old one was gone: live counts %s" % [live_at_creation])
 	check(ctx.retired_ledgers.size() == 4 and ctx.retired_ledgers.all(func(ledger) -> bool: return ledger.violations().is_empty()),
 		"the four clients freed in good order keep their complete ledgers: %s" % [ctx.retired_ledgers.map(func(ledger): return ledger.violations())])
+	await _finish()
+	return true
+
+## R-P3-7 (fix round 1, F1): a run abandoned while its free_client() waits for the old manager to
+## go leaves that manager as the session's orphan, so the replacement waits for it too. On 4.2.2 a
+## node queued from a timer callback outlives the deferred call that starts the replacement.
+func test_timeout_during_free_client_keeps_one_manager() -> bool:
+	_start("timeout_during_free")
+	var freeing := FreeAtDeadlineCheck.new(runner)
+	var summary: Dictionary = await runner.run([freeing], 0, ctx, writer)
+	check(freeing.freed_in_flight, "the check started its free_client()")
+	check(summary == {"T02": _entry(0, 1, 0, "HARNESS_TIMEOUT")}, "the run timed out: %s" % [summary])
+	check(managers.size() == 2 and live_at_creation == [0, 0],
+		"the replacement was made only once the old manager was gone: live counts %s" % [live_at_creation])
+	await _finish()
+	return true
+
+## R-P3-17 (fix round 1, F2): ctx.clock.create_timer() ends with its run. A run abandoned while it
+## waits on one never resumes, though it kept ctx.client; while the run lasts the timer fires.
+func test_abandoned_check_never_resumes_from_create_timer() -> bool:
+	_start("create_timer")
+	var abandoned := TimerCheck.new("T05", 1.0, 5.0)
+	var lasting := TimerCheck.new("T06", 5.0, 1.0)
+	var instant := TimerCheck.new("T07", 5.0, 0.0)
+	var summary: Dictionary = await runner.run([abandoned, lasting, instant], 0, ctx, writer)
+	await clock.sleep(6.0) # Past the abandoned check's 5 s timer.
+	check(summary == {"T05": _entry(0, 1, 0, "HARNESS_TIMEOUT"), "T06": _entry(1, 1, 0, ""), "T07": _entry(1, 1, 0, "")},
+		"the summary: %s" % [summary])
+	check(not abandoned.resumed, "a run abandoned while it waited on ctx.clock.create_timer() never resumed")
+	check(lasting.resumed and lasting.elapsed_ms >= 1000,
+		"ctx.clock.create_timer() fires after its time while the run lasts: resumed %s after %d ms" % [lasting.resumed, lasting.elapsed_ms])
+	check(instant.resumed, "a timer of no time fires too, once its caller waits on it")
+	check(_lines().size() == 3, "only the three runs' lines were written: %s" % [_lines()])
+	await _finish()
+	return true
+
+## R-P3-17 (fix round 1, F2): an abandoned run that resumes outside its context can't reach the
+## hardware through the client it kept, nor the session's data through its stale context or the
+## references it kept, and its ctx.clock.create_timer() never fires.
+func test_stale_check_cannot_reach_the_session() -> bool:
+	_start("stale_reach")
+	var stale := StaleReachCheck.new(runner)
+	var summary: Dictionary = await runner.run([stale], 0, ctx, writer)
+	await clock.sleep(2.0) # Past the stale check's 0.5 s timer.
+	check(summary == {"T05": _entry(0, 1, 0, "HARNESS_TIMEOUT")}, "the run was abandoned: %s" % [summary])
+	check(stale.submitted == 0, "the kept client submitted %d requests after the abandonment" % stale.submitted)
+	check(not stale.write_returned, "its call never returned")
+	check(not stale.timer_resumed, "its ctx.clock.create_timer() never fired")
+	check(ctx.peripheral.get("address") == ADDRESS and ctx.peripheral.get("name") == ProfileGen.NAME,
+		"the session's peripheral is untouched: %s" % [ctx.peripheral])
+	check(ctx.second.is_empty(), "the session's second peripheral is untouched: %s" % [ctx.second])
+	check(ctx.peripheral_info == {"name": ProfileGen.NAME, "fw": "gdble-ref fake", "board": "fake_ble"},
+		"the session's peripheral_info is untouched: %s" % [ctx.peripheral_info])
+	check(ctx.retired_ledgers.is_empty(), "the session's retired_ledgers are untouched: %s" % [ctx.retired_ledgers])
 	await _finish()
 	return true
 

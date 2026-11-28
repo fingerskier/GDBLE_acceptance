@@ -19,6 +19,10 @@ extends Node
 ## A client serves one Manager for its lifetime: IDs are unique only within their Manager, and
 ## the ledger counts one ID space. Discovery is deduplicated for a Manager's lifetime, so a check
 ## that needs a fresh discovery uses a fresh client on a fresh Manager.
+##
+## The check runner freezes a client it abandons (freeze(), R-P3-17). From then on none of its
+## calls returns, the ones in flight included, and a new call parks before it submits anything.
+## Nothing unfreezes a client.
 
 ## A notification, routed to (address, service UUID, characteristic UUID). `address` is GDBLE's
 ## normalized device address; t_ms is the clock's time when the client got it.
@@ -30,6 +34,8 @@ signal unsolicited(event: Dictionary)
 ## object's signal, so freeing the client mid-call resumes nothing; on Godot 4.2 a coroutine
 ## suspended on another object's signal also leaks that object.
 signal _woke
+## Never emitted: a frozen client's calls park on it for good.
+signal _never
 
 const EventLedger = preload("res://checks/event_ledger.gd")
 const VirtualClock = preload("res://checks/virtual_clock.gd")
@@ -82,11 +88,15 @@ var _scan_end := {}
 var _subscriptions := {}
 ## Running collect() windows by wait ID: {route, samples}.
 var _collectors := {}
+## Set for good by freeze().
+var _frozen := false
 
 ## Binds the client to `bluetooth_manager` (in the tree, as GDBLE requires) and to the clock that
 ## times every call. A client serves one Manager, and a Manager one client (CLIENT_META): make a
 ## new client and Manager together.
 func setup(bluetooth_manager: Node, virtual_clock: VirtualClock) -> void:
+	if _frozen:
+		return
 	if manager != null and manager != bluetooth_manager:
 		push_error("BleClient serves one Manager; create another client for another Manager")
 		return
@@ -103,14 +113,24 @@ func setup(bluetooth_manager: Node, virtual_clock: VirtualClock) -> void:
 ## Connects `device`'s ble_event, once and deferred. The calls watch their device themselves;
 ## code that submits device work directly must watch first, since a rejection reports at once.
 func watch(device: RefCounted) -> void:
-	if _watched_ids.has(device.get_instance_id()):
+	if _frozen or _watched_ids.has(device.get_instance_id()):
 		return
 	var address := _normalized(device.call(&"get_address"))
 	_watched_ids[device.get_instance_id()] = true
 	_watched[address] = "device " + address
 	device.connect(&"ble_event", _on_device_event.bind(_watched[address]), CONNECT_DEFERRED)
 
+## Abandons the client for good (R-P3-17): its signals are blocked, so no call in flight returns,
+## and every later call parks before it submits anything. Nothing unfreezes it.
+func freeze() -> void:
+	_frozen = true
+	set_block_signals(true)
+
+func is_frozen() -> bool:
+	return _frozen
+
 func initialize(timeout_s := CALL_TIMEOUT_S) -> Dictionary:
+	await _halt_if_frozen()
 	var id: int = manager.initialize()
 	return await _request(id, &"initialize", MANAGER_SOURCE, timeout_s)
 
@@ -121,6 +141,7 @@ func initialize(timeout_s := CALL_TIMEOUT_S) -> Dictionary:
 ## Its 10 s default is the discovery window (spec 7.5, T02), not a backstop for a terminal event.
 ## (GDScript reserves `match`, the brief's name for the first parameter.)
 func scan_until(matcher: Callable, timeout_s := 10.0, scan_seconds := 0.0, keep_scanning := false) -> Dictionary:
+	await _halt_if_frozen()
 	var id: int = manager.start_scan(scan_seconds)
 	ledger.register(id, &"scan", MANAGER_SOURCE)
 	_scan_id = id
@@ -149,6 +170,7 @@ func scan_until(matcher: Callable, timeout_s := 10.0, scan_seconds := 0.0, keep_
 ## Stops the running scan and returns its terminal event: value "stopped", or "timeout" when it
 ## had ended on its own first. With no scan to stop, ok is true with id 0 and value null.
 func stop_scan(timeout_s := CALL_TIMEOUT_S) -> Dictionary:
+	await _halt_if_frozen()
 	var id: int = manager.stop_scan()
 	if id == 0:
 		# Nothing runs, but this client's last scan may have ended without being reported.
@@ -169,6 +191,7 @@ func stop_scan(timeout_s := CALL_TIMEOUT_S) -> Dictionary:
 ## when the Manager refused the address: the result then carries the resolve_device failure that
 ## get_or_create_device() reported in place of an ID.
 func connect_device(address: String, timeout_s := CALL_TIMEOUT_S) -> Dictionary:
+	await _halt_if_frozen()
 	var device = manager.get_or_create_device(address)
 	if device == null:
 		var wait_id := _open_wait(timeout_s)
@@ -191,6 +214,7 @@ func connect_device(address: String, timeout_s := CALL_TIMEOUT_S) -> Dictionary:
 ## connect_device(address, timeout_s). With no sighting, ok is false and error.code is
 ## PERIPHERAL_NOT_FOUND; a scan that fails reports GDBLE's own error.
 func reconnect_device(address: String, timeout_s := CALL_TIMEOUT_S) -> Dictionary:
+	await _halt_if_frozen()
 	var target := _normalized(address)
 	var sighting: Dictionary = await scan_until(func(info: Dictionary) -> bool:
 		return _normalized(str(info.get("address", ""))) == target)
@@ -202,34 +226,40 @@ func reconnect_device(address: String, timeout_s := CALL_TIMEOUT_S) -> Dictionar
 	return sighting
 
 func discover(device, timeout_s := CALL_TIMEOUT_S) -> Dictionary:
+	await _halt_if_frozen()
 	watch(device)
 	var id: int = device.discover_services()
 	return await _request(id, &"discover_services", _source(device), timeout_s)
 
 func read(device, service_uuid: String, characteristic_uuid: String, timeout_s := CALL_TIMEOUT_S) -> Dictionary:
+	await _halt_if_frozen()
 	watch(device)
 	var id: int = device.read_characteristic(service_uuid, characteristic_uuid)
 	return await _request(id, &"read", _source(device), timeout_s)
 
 func write(device, service_uuid: String, characteristic_uuid: String, data: PackedByteArray, with_response: bool, timeout_s := CALL_TIMEOUT_S) -> Dictionary:
+	await _halt_if_frozen()
 	watch(device)
 	var id: int = device.write_characteristic(service_uuid, characteristic_uuid, data, with_response)
 	return await _request(id, &"write", _source(device), timeout_s)
 
 ## value is null, or "already_subscribed".
 func subscribe(device, service_uuid: String, characteristic_uuid: String, timeout_s := CALL_TIMEOUT_S) -> Dictionary:
+	await _halt_if_frozen()
 	watch(device)
 	var id: int = device.subscribe_characteristic(service_uuid, characteristic_uuid)
 	return await _request(id, &"subscribe", _source(device), timeout_s)
 
 ## value is null, or "already_unsubscribed".
 func unsubscribe(device, service_uuid: String, characteristic_uuid: String, timeout_s := CALL_TIMEOUT_S) -> Dictionary:
+	await _halt_if_frozen()
 	watch(device)
 	var id: int = device.unsubscribe_characteristic(service_uuid, characteristic_uuid)
 	return await _request(id, &"unsubscribe", _source(device), timeout_s)
 
 ## BleDevice.disconnect(). value is null, or "already_disconnected".
 func disconnect_device(device, timeout_s := CALL_TIMEOUT_S) -> Dictionary:
+	await _halt_if_frozen()
 	watch(device)
 	var id := _submit_disconnect(device)
 	return await _request(id, &"disconnect", _source(device), timeout_s)
@@ -239,6 +269,7 @@ func disconnect_device(device, timeout_s := CALL_TIMEOUT_S) -> Dictionary:
 ## returned. `device` is the BleDevice the request went to, or null for the Manager. Call it
 ## before any other await after the request.
 func await_request(id: int, operation: StringName, device: RefCounted = null, timeout_s := CALL_TIMEOUT_S) -> Dictionary:
+	await _halt_if_frozen()
 	var source := MANAGER_SOURCE
 	if device != null:
 		watch(device)
@@ -248,6 +279,7 @@ func await_request(id: int, operation: StringName, device: RefCounted = null, ti
 ## The notifications routed to (address, service_uuid, characteristic_uuid) during the next
 ## `seconds` of virtual time, as [{t_ms, data}].
 func collect(address: String, service_uuid: String, characteristic_uuid: String, seconds: float) -> Array:
+	await _halt_if_frozen()
 	var wait_id := _open_wait(seconds)
 	_collectors[wait_id] = {"route": _route(address, service_uuid, characteristic_uuid), "samples": []}
 	await _wait_for(wait_id)
@@ -394,13 +426,20 @@ func _end(wait_id: int, event: Dictionary) -> void:
 	wait.event = event
 	_woke.emit()
 
-## Returns the wait once it has ended, and forgets it.
+## Returns the wait once it has ended, and forgets it. A frozen client's waits never return, even
+## if something unblocks its signals.
 func _wait_for(wait_id: int) -> Dictionary:
 	while not _waits[wait_id].done:
 		await _woke
+		await _halt_if_frozen()
 	var wait: Dictionary = _waits[wait_id]
 	_waits.erase(wait_id)
 	return wait
+
+## Parks the calling coroutine for good once the client is frozen.
+func _halt_if_frozen() -> void:
+	if _frozen:
+		await _never
 
 func _from_event(event: Dictionary) -> Dictionary:
 	var ok: bool = event.phase == &"succeeded"

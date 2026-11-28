@@ -3,11 +3,16 @@ extends RefCounted
 ## One automated check (spec 7.4, 7.5). A check file `extends "res://checks/acceptance_check.gd"`,
 ## sets its fields in _init() and overrides run().
 ##
-## run() may await, but only through its context: ctx.client's calls, ctx.clock and the context's
-## helpers. When the runner abandons a run (a timeout or cancel()), those waits never end, so the
-## abandoned coroutine can't act (R-P3-17). A raw timer, a frame or another object's signal would
-## let it resume, against a context that no longer offers a client. Await every call a run starts
-## before it returns.
+## The contract of run() (R-P3-17):
+## - It talks to BLE only through ctx.client and the ctx helpers.
+## - It waits only through ctx.clock.sleep() and those calls.
+## - It never keeps ctx.client or ctx.device across a wait: read them from ctx after each one.
+## - It awaits every call it starts before it returns.
+## When the runner abandons a run (a timeout or cancel()), those waits never end, so the abandoned
+## coroutine can't act. (ctx.clock.create_timer() ends with the run too, but use sleep().) A raw
+## timer, a frame or another object's signal would let it resume, against a context that offers no
+## client, device or session data any more; a client kept from before is frozen, and a kept device
+## still reaches the hardware while its manager lives.
 
 const CheckContext = preload("res://checks/check_context.gd")
 const CheckResult = preload("res://checks/check_result.gd")
