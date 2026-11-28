@@ -14,7 +14,8 @@ signal _settled
 const AppMode = preload("res://app/app_mode.gd")
 const _AppShell = preload("res://app/shell.gd")
 const ExploreMode = preload("res://app/explore_mode.gd")
-const PlaceholderMode = preload("res://app/placeholder_mode.gd")
+const ChecksMode = preload("res://app/checks_mode.gd")
+const ResultsMode = preload("res://app/results_mode.gd")
 const Locale = preload("res://app/locale.gd")
 const CheckCli = preload("res://checks/check_cli.gd")
 const GdbleLoader = preload("res://checks/gdble_loader.gd")
@@ -160,9 +161,12 @@ func _start(mode_name: StringName) -> void:
 	mode_changed.emit(mode_name)
 
 func _build_mode(mode_name: StringName) -> AppMode:
-	if mode_name == &"explore":
-		return ExploreMode.new()
-	return PlaceholderMode.new(TITLES[MODES.find(mode_name)])
+	match mode_name:
+		&"explore":
+			return ExploreMode.new()
+		&"checks":
+			return ChecksMode.new()
+	return ResultsMode.new()
 
 func _build_ui() -> void:
 	# The frame keeps everything inside the safe area; apply_layout() sets its margins.

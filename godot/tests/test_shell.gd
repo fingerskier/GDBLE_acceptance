@@ -4,6 +4,8 @@ extends "res://tests/test_case.gd"
 const Shell = preload("res://app/main.tscn")
 const ShellScript = preload("res://app/shell.gd")
 const ExploreMode = preload("res://app/explore_mode.gd")
+const ChecksMode = preload("res://app/checks_mode.gd")
+const ResultsMode = preload("res://app/results_mode.gd")
 const FakeManager = preload("res://tests/fakes/fake_manager.gd")
 const GdbleLoader = preload("res://checks/gdble_loader.gd")
 const ADDRESS := "AA:BB:CC:DD:EE:01"
@@ -286,6 +288,19 @@ func test_gdble_is_loaded_before_the_headless_branch() -> bool:
 		"the loader had recorded the startup state and both classes existed when the headless run began: %s" % [seen])
 	check(built.is_empty() and FakeManager.live_count == 0, "no mode and no manager were made: %s" % [built])
 	GdbleLoader.reset_record(saved)
+	return true
+
+## The default factory builds the real Checks and Results modes. Neither makes a manager before a
+## run, so building them touches no Bluetooth.
+func test_default_factory_builds_checks_and_results() -> bool:
+	var shell = Shell.instantiate()
+	var checks_mode = shell.mode_factory.call(&"checks")
+	var results_mode = shell.mode_factory.call(&"results")
+	check(checks_mode is ChecksMode and results_mode is ResultsMode, "checks and results build their own modes")
+	check(checks_mode.manager == null and results_mode.manager == null and FakeManager.live_count == 0, "no manager was made")
+	checks_mode.free()
+	results_mode.free()
+	shell.free()
 	return true
 
 ## iOS safe area and content scale (P2 readiness item 8): the math, pinned without a device.

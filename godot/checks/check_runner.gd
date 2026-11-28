@@ -102,6 +102,11 @@ func cancel() -> void:
 func is_running() -> bool:
 	return _running
 
+## The tally so far, in run()'s return shape: {check_id: {passes, runs, skipped, last_error}}. A UI
+## reads it from its progress handler, since the runner counts each result before it emits it.
+func snapshot() -> Dictionary:
+	return _summary.duplicate(true)
+
 ## Whether a summary entry met the pass bar (R-P3-15): passes * 10 >= runs * 9, so 9/10 at the
 ## default repeat count, 1/1 for one run and 3/3 for three. An entry without runs did not.
 static func meets_bar(entry: Dictionary) -> bool:
