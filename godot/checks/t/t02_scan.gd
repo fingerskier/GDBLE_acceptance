@@ -4,8 +4,9 @@ extends "res://checks/acceptance_check.gd"
 ## 1. A scan sights ctx.name within DISCOVERY_WINDOW_S: scan_started, then device_discovered for the
 ##    peripheral. It goes on for UPDATE_WINDOW_S, which brings device_updated.
 ## 2. get_discovered_devices() includes the peripheral, and CheckAnalysis.match_advert() finds
-##    nothing wrong with its advertisement: name, control service, manufacturer data for company
-##    0xFFFF, RSSI. That is GDBLE's latest view, merged per field, as a scan response comes later.
+##    nothing wrong with its advertisement: the name ctx.name (--name, as discovery and T04 use;
+##    R-P3-25), then the profile's control service, manufacturer data for company 0xFFFF and RSSI.
+##    That is GDBLE's latest view, merged per field, as a scan response comes later.
 ## 3. stop_scan() ends the scan with scan/succeeded "stopped", and scan_stopped.
 ## 4. start_scan(TIMED_SCAN_S) ends by itself with scan/succeeded "timeout" within
 ##    TIMED_SCAN_LIMIT_S.
@@ -80,7 +81,7 @@ func _judge_advertisement(ctx: CheckContext, found: CheckFindings, address: Stri
 	if not found.expect(not latest.is_empty(), "get_discovered_devices() does not include %s" % address):
 		return
 	found.detail["advertisement"] = latest
-	for problem in CheckAnalysis.match_advert(latest):
+	for problem in CheckAnalysis.match_advert(latest, false, ctx.name):
 		found.note(problem)
 
 ## How many emissions of `signal_name` carried the DeviceInfo of `address`.

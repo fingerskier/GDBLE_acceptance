@@ -16,6 +16,7 @@ const ExploreMode = preload("res://app/explore_mode.gd")
 const PlaceholderMode = preload("res://app/placeholder_mode.gd")
 const Locale = preload("res://app/locale.gd")
 const CheckCli = preload("res://checks/check_cli.gd")
+const GdbleLoader = preload("res://checks/gdble_loader.gd")
 const MODES: Array[StringName] = [&"explore", &"checks", &"results"]
 const TITLES: Array[String] = ["Explore", "Checks", "Results"]
 ## The longest that freeing a mode's BluetoothManager can block, in seconds. GDBLE (fork source
@@ -53,6 +54,10 @@ func _init() -> void:
 
 func _ready() -> void:
 	Locale.force_english()
+	# Before anything else that uses GDBLE: a run from a fresh checkout has no editor extension
+	# list, so this loads the extension, once, and records whether it was loaded at startup
+	# (R-P3-24).
+	GdbleLoader.ensure_loaded()
 	# Branch before any UI exists: Explore would start its own BluetoothManager beside the checks'
 	# (spec 7.3).
 	var options := CheckCli.parse(cli_args)

@@ -5,6 +5,7 @@ const Shell = preload("res://app/main.tscn")
 const ShellScript = preload("res://app/shell.gd")
 const ExploreMode = preload("res://app/explore_mode.gd")
 const FakeManager = preload("res://tests/fakes/fake_manager.gd")
+const GdbleLoader = preload("res://checks/gdble_loader.gd")
 const ADDRESS := "AA:BB:CC:DD:EE:01"
 const ADDRESSES: Array[String] = [ADDRESS, "AA:BB:CC:DD:EE:02", "AA:BB:CC:DD:EE:03"]
 
@@ -265,6 +266,26 @@ func test_headless_arguments_skip_the_ui() -> bool:
 	check(FakeManager.live_count == 0, "no manager exists (live: %d)" % FakeManager.live_count)
 	check(TranslationServer.get_locale().begins_with("en"), "the locale is forced before the branch: %s" % TranslationServer.get_locale())
 	TranslationServer.set_locale(previous)
+	return true
+
+## R-P3-24: the shell loads GDBLE first thing, before it parses the command line, so its record is
+## the state at startup and the headless run (and the UI) find the classes. No manager is made.
+func test_gdble_is_loaded_before_the_headless_branch() -> bool:
+	var saved = GdbleLoader.loaded_at_start()
+	GdbleLoader.reset_record()
+	var shell = Shell.instantiate()
+	var seen := []
+	shell.cli_args = PackedStringArray(["--checks=T00"])
+	shell.run_headless = func(_shell_tree: SceneTree, _options: Dictionary):
+		seen.append([GdbleLoader.loaded_at_start(), ClassDB.class_exists(&"BluetoothManager"), ClassDB.class_exists(&"BleDevice")])
+	shell.mode_factory = func(mode_name: StringName):
+		built.append(mode_name)
+		return FakeChecksMode.new()
+	tree.root.add_child(shell)
+	check(seen.size() == 1 and seen[0][0] is bool and seen[0][1] and seen[0][2],
+		"the loader had recorded the startup state and both classes existed when the headless run began: %s" % [seen])
+	check(built.is_empty() and FakeManager.live_count == 0, "no mode and no manager were made: %s" % [built])
+	GdbleLoader.reset_record(saved)
 	return true
 
 ## Starts the shell from main.tscn. Explore gets a fresh FakeManager, passed to `setup` first,

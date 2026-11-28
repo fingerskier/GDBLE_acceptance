@@ -28,13 +28,14 @@ static func parse_write_log(data: PackedByteArray) -> Dictionary:
 ## Inclusion-only: GDBLE merges advertisement updates per field (src/core/lifecycle.rs), so on
 ## CoreBluetooth a field of the other set can linger. The default set must list the control
 ## service and the alternate set must carry its service data; neither requires the other's
-## field to be absent.
-static func match_advert(info: Dictionary, expect_alternate := false) -> PackedStringArray:
+## field to be absent. The name must be `expected_name`: the profile's, unless a run's --name
+## targets a unit with another (R-P3-25). Every other field is the profile's.
+static func match_advert(info: Dictionary, expect_alternate := false, expected_name := ProfileGen.NAME) -> PackedStringArray:
 	var problems := PackedStringArray()
 	var adv: Dictionary = ProfileGen.ADV
 	var control: String = adv.scan_response_service
-	if info.get("name", null) != ProfileGen.NAME:
-		problems.append("name is %s, expected %s" % [var_to_str(info.get("name", null)), ProfileGen.NAME])
+	if info.get("name", null) != expected_name:
+		problems.append("name is %s, expected %s" % [var_to_str(info.get("name", null)), expected_name])
 	var manufacturer: Dictionary = info.get("manufacturer_data", {})
 	if not manufacturer.has(adv.manufacturer_id):
 		problems.append("manufacturer data for company 0x%04X is missing" % int(adv.manufacturer_id))

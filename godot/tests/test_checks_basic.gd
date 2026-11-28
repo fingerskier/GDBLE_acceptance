@@ -2,8 +2,8 @@ extends "res://tests/test_case.gd"
 ## Checks T00–T05 (plan Task 4) against FakeBle at time_scale 50, each run by CheckRunner as a
 ## session runs it (tests/check_rig.gd): a pass test per check, and fail tests for T02
 ## (advertisements without manufacturer data) and T05 (a characteristic missing from discovery).
-## Also the registry, T00's platform matching, and the helpers the checks share (SignalLog,
-## CheckFindings). Every rig is freed at the end, and no FakeBle manager outlives a test or ever has
+## Also the registry, the GDBLE loader and its record of startup (R-P3-24), T00's platform matching,
+## T02 following --name (R-P3-25), and the helpers the checks share (SignalLog, CheckFindings). Every rig is freed at the end, and no FakeBle manager outlives a test or ever has
 ## company (R-P3-7).
 
 const AcceptanceCheck = preload("res://checks/acceptance_check.gd")
@@ -12,6 +12,8 @@ const CheckFindings = preload("res://checks/check_findings.gd")
 const CheckRegistry = preload("res://checks/check_registry.gd")
 const CheckResult = preload("res://checks/check_result.gd")
 const CheckRig = preload("res://tests/check_rig.gd")
+const GdbleLoader = preload("res://checks/gdble_loader.gd")
+const ProfileGen = preload("res://checks/profile_gen.gd")
 const SignalLog = preload("res://checks/signal_log.gd")
 const VirtualClock = preload("res://checks/virtual_clock.gd")
 const FakeBle = preload("res://tests/fakes/fake_ble.gd")
@@ -44,6 +46,40 @@ func test_registry_lists_t00_to_t05() -> bool:
 	}, "requirements, start states, repeats and titles (T02–T04 start disconnected): %s" % [shapes])
 	return true
 
+## R-P3-24: ensure_loaded() makes the GDBLE classes exist, loads the extension at most once, and
+## records the state it found at its first call only. (In a plain run this is the process's first
+## call, from a project without an editor extension list, so it loads the extension itself.)
+func test_gdble_loader_is_idempotent() -> bool:
+	var saved = GdbleLoader.loaded_at_start()
+	GdbleLoader.reset_record()
+	var was_loaded := ClassDB.class_exists(&"BluetoothManager")
+	check(GdbleLoader.ensure_loaded(), "the GDBLE classes exist after ensure_loaded()")
+	check(ClassDB.class_exists(&"BluetoothManager") and ClassDB.class_exists(&"BleDevice"), "BluetoothManager and BleDevice are registered")
+	check(GdbleLoader.loaded_at_start() == was_loaded, "the first call records the state it found: %s, not %s" % [GdbleLoader.loaded_at_start(), was_loaded])
+	check(GdbleLoader.ensure_loaded() and GdbleLoader.loaded_at_start() == was_loaded, "a second call changes nothing")
+	var listed := Array(GDExtensionManager.get_loaded_extensions()).count(GdbleLoader.EXTENSION)
+	check(listed == 1, "%s is loaded once: listed %d times" % [GdbleLoader.EXTENSION, listed])
+	GdbleLoader.reset_record(not was_loaded)
+	GdbleLoader.ensure_loaded()
+	check(GdbleLoader.loaded_at_start() == (not was_loaded), "a later call leaves the record alone")
+	GdbleLoader.reset_record(saved)
+	return true
+
+## R-P3-24, white-box: the CLI's native manager factory goes through the loader. A plain Node stands
+## in for BluetoothManager, so no real manager is made.
+func test_cli_native_factory_goes_through_the_loader() -> bool:
+	var saved = GdbleLoader.loaded_at_start()
+	GdbleLoader.reset_record()
+	var factory: Callable = CheckCli._native_manager_factory(&"Node")
+	check(GdbleLoader.loaded_at_start() == null, "making the factory loads nothing yet")
+	var made = factory.call()
+	check(GdbleLoader.loaded_at_start() is bool, "calling the factory went through GdbleLoader.ensure_loaded()")
+	check(made is Node and not made.is_class("BluetoothManager"), "it made the stand-in, not a BluetoothManager: %s" % [made])
+	if made is Node:
+		made.free()
+	GdbleLoader.reset_record(saved)
+	return true
+
 ## R-P3-14: once T00 is registered, --suite=ci runs it, then the C02 initialize rule, and exits 0.
 func test_ci_suite_finds_t00() -> bool:
 	rig = CheckRig.new("ci_suite")
@@ -66,9 +102,9 @@ func test_ci_suite_finds_t00() -> bool:
 	await _finish()
 	return true
 
-## T00 passes on the installed addon and stays BLE-free. A run from a project without an editor
-## extension list loads the extension itself (loaded_before false); after an editor scan it was
-## loaded at startup.
+## T00 passes on the installed addon and stays BLE-free. Every repeat reports the loader's record of
+## the startup state as loaded_before (R-P3-24): false for a project without an editor extension
+## list, true after an editor scan.
 func test_t00_passes_without_ble() -> bool:
 	rig = CheckRig.new("t00")
 	var summary: Dictionary = await rig.run([T00.new()], REPEATS)
@@ -86,10 +122,10 @@ func test_t00_passes_without_ble() -> bool:
 		var library: Dictionary = detail.get("library", {})
 		check(library.get("exists") == true and String(library.get("path", "")).begins_with("res://addons/gdble/"),
 			"the library exists in an editor build: %s" % [library])
-		check(detail.get("loaded_before") is bool and detail.get("build_info", {}).get("version") is String,
-			"it records whether the extension was loaded before it and the addon's BUILD_INFO: %s" % [detail])
-		if lines.size() == REPEATS:
-			check(lines[1].detail.get("loaded_before") == true, "by its second repeat the extension is loaded")
+		check(detail.get("build_info", {}).get("version") is String, "it records the addon's BUILD_INFO: %s" % [detail])
+		var record = GdbleLoader.loaded_at_start()
+		check(record is bool and lines.all(func(line: Dictionary) -> bool: return line.detail.get("loaded_before") == record),
+			"every repeat reports the loader's startup record, %s: %s" % [record, lines.map(func(line: Dictionary): return line.detail.get("loaded_before"))])
 	check(rig.managers.is_empty(), "T00 made no BLE manager")
 	await _finish()
 	return true
@@ -146,6 +182,32 @@ func test_t00_finds_the_library_for_the_platform() -> bool:
 	check(t00.builds_under(ios_info, "libgdble.so").is_empty(), "no artifact at or under libgdble.so")
 	return true
 
+## R-P3-24: T00 reports the loader's record of the startup state. An editor or headless run passes
+## either way, since the shell loads GDBLE when nothing did; an export (feature template) fails when
+## the extension wasn't loaded at startup. A simulated export swaps T00's feature test.
+func test_t00_reports_the_startup_record() -> bool:
+	var saved = GdbleLoader.loaded_at_start()
+	GdbleLoader.ensure_loaded()
+	for record: bool in [true, false]:
+		GdbleLoader.reset_record(record)
+		var editor_run: CheckResult = T00.new().run(null)
+		check(editor_run.passed == true and editor_run.detail.get("loaded_before") == record,
+			"an editor run reports the record (%s) and passes: %s" % [record, editor_run.detail])
+	var exported = T00.new()
+	exported.has_feature = func(tag: String) -> bool: return tag == "template" or (tag != "editor" and OS.has_feature(tag))
+	GdbleLoader.reset_record(false)
+	var unloaded: CheckResult = exported.run(null)
+	var problems: PackedStringArray = unloaded.detail.get("problems", PackedStringArray())
+	check(unloaded.passed == false and unloaded.error_code == CheckResult.MISMATCH
+		and problems == PackedStringArray(["the GDBLE extension was not loaded at startup"]),
+		"an export that didn't load the extension at startup fails, for that alone: %s" % [unloaded.detail])
+	check(not unloaded.detail.get("library", {}).has("exists"), "an export doesn't look for the library file, which stays outside the PCK")
+	GdbleLoader.reset_record(true)
+	var loaded: CheckResult = exported.run(null)
+	check(loaded.passed == true and loaded.detail.get("loaded_before") == true, "an export that loaded it at startup passes: %s" % [loaded.detail])
+	GdbleLoader.reset_record(saved)
+	return true
+
 ## T01: on a fresh manager per repeat, initialize() succeeds and a second one in progress is BUSY.
 func test_t01_initializes_once_and_refuses_a_second() -> bool:
 	rig = CheckRig.new("t01")
@@ -186,6 +248,20 @@ func test_t02_fails_without_manufacturer_data() -> bool:
 	var problems := _problems()
 	check(problems.any(func(problem: String) -> bool: return problem.contains("manufacturer data for company 0xFFFF is missing")),
 		"it names the missing manufacturer data: %s" % [problems])
+	await _finish()
+	return true
+
+## R-P3-25: with --name set to another unit's name (ctx.name, as CheckCli sets it), T02 expects that
+## name in the advertisement, as discovery and T04 do; every other field is still the profile's.
+func test_t02_follows_the_name_option() -> bool:
+	rig = CheckRig.new("t02_name")
+	rig.peripherals[0].name = ProfileGen.SECOND_NAME
+	rig.ctx.name = ProfileGen.SECOND_NAME
+	var summary: Dictionary = await rig.run([T02.new()], 1)
+	check(summary == {"T02": _entry(1, 1, 0, "")}, "T02 passed against a unit named %s: %s\n%s" % [ProfileGen.SECOND_NAME, summary, _problems()])
+	var lines := rig.lines()
+	check(not lines.is_empty() and lines[0].detail.get("advertisement", {}).get("name") == ProfileGen.SECOND_NAME,
+		"it judged that unit's advertisement: %s" % [lines])
 	await _finish()
 	return true
 

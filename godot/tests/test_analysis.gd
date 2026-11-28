@@ -35,6 +35,23 @@ func test_advert_default_and_alternate() -> bool:
 	check(CheckAnalysis.match_advert(bad_rssi).size() == 1, "RSSI must be negative")
 	return true
 
+## R-P3-25: the expected name is a parameter, as a run with --name sets it, ProfileGen.NAME by
+## default; every other field still comes from the profile.
+func test_advert_expected_name() -> bool:
+	var renamed := _advert()
+	renamed.name = ProfileGen.SECOND_NAME
+	check(CheckAnalysis.match_advert(renamed, false, ProfileGen.SECOND_NAME).is_empty(),
+		"a unit advertising the expected name matches: %s" % [CheckAnalysis.match_advert(renamed, false, ProfileGen.SECOND_NAME)])
+	var problems := CheckAnalysis.match_advert(_advert(), false, ProfileGen.SECOND_NAME)
+	check(problems.size() == 1 and ProfileGen.SECOND_NAME in problems[0], "the profile's name is wrong when another is expected: %s" % [problems])
+	check(CheckAnalysis.match_advert(renamed).size() == 1, "by default the expected name is ProfileGen.NAME")
+	var alternate := _advert(true)
+	alternate.name = ProfileGen.SECOND_NAME
+	check(CheckAnalysis.match_advert(alternate, true, ProfileGen.SECOND_NAME).is_empty(), "the alternate set takes the name too")
+	renamed.manufacturer_data = {}
+	check(CheckAnalysis.match_advert(renamed, false, ProfileGen.SECOND_NAME).size() == 1, "the other fields still come from the profile")
+	return true
+
 func test_advert_missing_manufacturer() -> bool:
 	var info := _advert()
 	info.manufacturer_data = {}

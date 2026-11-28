@@ -10,15 +10,17 @@ extends "res://checks/acceptance_check.gd"
 ## The detail records the Godot version, OS, architecture, triple, library and BUILD_INFO build.
 ##
 ## T00 makes no manager and touches no adapter, so CI can fall back to it alone where Bluetooth
-## can't be used (spec 7.9). A project run from a fresh checkout has no editor extension list, so
-## nothing loads the extension at startup. In an editor build T00 then loads it, as the vendored
-## debugger does, and records loaded_before false. An exported build must load it at startup.
+## can't be used (spec 7.9). GdbleLoader loads the extension (R-P3-24): the shell calls it at
+## startup, since a project run from a fresh checkout has no editor extension list. loaded_before
+## is the loader's record of whether the extension was loaded at startup. An editor or headless run
+## passes either way; an export (feature template) fails unless it was.
 
 const CheckFindings = preload("res://checks/check_findings.gd")
+const GdbleLoader = preload("res://checks/gdble_loader.gd")
 
-const EXTENSION := "res://addons/gdble/gdble.gdextension"
+const EXTENSION := GdbleLoader.EXTENSION
 const BUILD_INFO := "res://addons/gdble/BUILD_INFO.json"
-const CLASSES: Array[StringName] = [&"BluetoothManager", &"BleDevice"]
+const CLASSES: Array[StringName] = GdbleLoader.CLASSES
 ## The addon folder whose AARs carry the library on Android.
 const ANDROID_AARS := "android"
 ## Rust target triples, by "<OS.get_name()>/<Engine.get_architecture_name()>".
@@ -33,6 +35,10 @@ const TRIPLES := {
 	"Android/arm64": "aarch64-linux-android",
 	"Android/x86_64": "x86_64-linux-android",
 }
+
+## func(tag: String) -> bool, the build's feature tags: OS.has_feature, which a test replaces to
+## simulate an export.
+var has_feature: Callable = Callable(OS, &"has_feature")
 
 func _init() -> void:
 	id = "T00"
@@ -62,18 +68,18 @@ func target_triple(os_name: String, arch: String) -> String:
 	return TRIPLES.get("%s/%s" % [os_name, arch], "")
 
 ## The library that Godot loads from `config` (a .gdextension) on a build whose feature tags pass
-## `has_feature` (func(tag: String) -> bool), picked as GDExtension's find_extension_library does: of
+## `feature_test` (func(tag: String) -> bool), picked as GDExtension's find_extension_library does: of
 ## the [libraries] keys whose dot-separated tags are all present, the one with the most tags, the
 ## first among equals. Returns {key, path}, a relative path resolved against the extension's
 ## folder, or {} when no key matches.
-func library_for(config: ConfigFile, has_feature: Callable) -> Dictionary:
+func library_for(config: ConfigFile, feature_test: Callable) -> Dictionary:
 	if not config.has_section("libraries"):
 		return {}
 	var best := {}
 	var best_tags := 0
 	for key: String in config.get_section_keys("libraries"):
 		var tags := Array(key.split("."))
-		if tags.size() <= best_tags or not tags.all(func(tag: String) -> bool: return has_feature.call(tag.strip_edges())):
+		if tags.size() <= best_tags or not tags.all(func(tag: String) -> bool: return feature_test.call(tag.strip_edges())):
 			continue
 		var path := String(config.get_value("libraries", key))
 		if path.is_relative_path():
@@ -95,14 +101,12 @@ func builds_under(build_info: Dictionary, library: String) -> Dictionary:
 			builds[path] = entry.builds
 	return builds
 
-## The extension is loaded, or an editor build loads it now, and both classes exist.
+## Both classes exist, and an export had loaded the extension at startup, by GdbleLoader's record.
 func _check_loaded(found: CheckFindings) -> void:
-	var loaded := GDExtensionManager.is_extension_loaded(EXTENSION) or ClassDB.class_exists(CLASSES[0])
-	found.detail["loaded_before"] = loaded
-	if not loaded and OS.has_feature("editor"):
-		var status := GDExtensionManager.load_extension(EXTENSION)
-		found.expect(status == GDExtensionManager.LOAD_STATUS_OK, "loading %s failed with status %d" % [EXTENSION, status])
-	elif not loaded:
+	GdbleLoader.ensure_loaded() # A no-op once the shell has called it at startup.
+	var loaded_before: bool = GdbleLoader.loaded_at_start()
+	found.detail["loaded_before"] = loaded_before
+	if not loaded_before and has_feature.call("template"):
 		found.note("the GDBLE extension was not loaded at startup")
 	var classes := {}
 	for each in CLASSES:
@@ -129,13 +133,13 @@ func _check_library(found: CheckFindings, build_info: Dictionary, triple: String
 	if config.load(EXTENSION) != OK:
 		found.note("%s can't be read" % EXTENSION)
 		return
-	var library := library_for(config, Callable(OS, &"has_feature"))
+	var library := library_for(config, has_feature)
 	if library.is_empty():
 		found.note("%s names no library for this build's feature tags" % EXTENSION)
 		return
 	found.detail["library"] = library
 	var path: String = library.path
-	if OS.has_feature("editor"):
+	if has_feature.call("editor"):
 		library["exists"] = FileAccess.file_exists(path) or DirAccess.dir_exists_absolute(path)
 		found.expect(library.exists, "the library %s does not exist" % path)
 	_check_build(found, build_info, path.trim_prefix(EXTENSION.get_base_dir() + "/"), triple, true)

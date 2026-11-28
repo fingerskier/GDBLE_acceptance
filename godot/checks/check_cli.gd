@@ -19,6 +19,7 @@ const CheckContext = preload("res://checks/check_context.gd")
 const CheckRegistry = preload("res://checks/check_registry.gd")
 const CheckResult = preload("res://checks/check_result.gd")
 const CheckRunner = preload("res://checks/check_runner.gd")
+const GdbleLoader = preload("res://checks/gdble_loader.gd")
 const ResultsWriter = preload("res://checks/results_writer.gd")
 const VirtualClock = preload("res://checks/virtual_clock.gd")
 const ProfileGen = preload("res://checks/profile_gen.gd")
@@ -150,12 +151,14 @@ static func run_headless(tree: SceneTree, opts: Dictionary) -> void:
 	host.queue_free()
 	tree.quit(code)
 
-## A factory of GDBLE BluetoothManagers, or of nothing when the extension isn't loaded.
-static func _native_manager_factory() -> Callable:
+## A factory of GDBLE BluetoothManagers, or of nothing when the extension can't be loaded. It goes
+## through GdbleLoader, which the shell has called at startup, so there this is a no-op (R-P3-24).
+## `manager_class` is a test seam: a test checks the path with a harmless class in its place.
+static func _native_manager_factory(manager_class := &"BluetoothManager") -> Callable:
 	return func() -> Node:
-		if not ClassDB.class_exists(&"BluetoothManager"):
+		if not GdbleLoader.ensure_loaded():
 			return null
-		return ClassDB.instantiate(&"BluetoothManager")
+		return ClassDB.instantiate(manager_class)
 
 static func _verdict(result: CheckResult) -> String:
 	if result.skipped:
