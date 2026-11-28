@@ -1,7 +1,8 @@
 extends "res://tests/test_case.gd"
 ## Checks T06–T16 (plan Task 5) against FakeBle at time_scale 50, each run by CheckRunner as a
 ## session runs it (tests/check_rig.gd): a pass test per check, fail tests for T08 (a lost write
-## without response), T09 (dropped and reordered samples), T12 (a refusal with another code) and
+## without response), T09 (dropped and reordered samples, a stalled stream, GDBLE's notification
+## overflow), T12 (a refusal with another code) and
 ## T16 (an ambiguous subscription accepted), and all eleven in one session. Also their registry
 ## rows and ctx.start_stream(). Every rig is freed at the end, and no FakeBle manager outlives a
 ## test or ever has company (R-P3-7).
@@ -146,7 +147,54 @@ func test_t09_streams_at_twenty_hertz() -> bool:
 			"a clean stream: %s" % [stream])
 		check(stream.get("count", 0) >= 550 and absf(stream.get("rate_hz", 0.0) - 20.0) <= 2.0,
 			"about 600 samples in 30 s, at 20 Hz: %s" % [stream])
+		check(stream.get("expected") == 600.0 and stream.get("coverage", 0.0) >= 0.9,
+			"the 30 s window holds 600, and they came: %s" % [stream])
 		check(line.detail.get("notified", 0) >= stream.get("count", 1), "characteristic_notified fired for each sample: %s" % [line.detail])
+		check(not line.detail.has("notification_failures"), "GDBLE never stopped the notifications: %s" % [line.detail])
+	await _finish()
+	return true
+
+## FW-1 (final review I-1, Codex CX1): a stream that stops for good half-way through the window has
+## no gap, duplicate or reordering, and its samples came at 20 Hz, so the rate alone passed it. It
+## fails T09 because it filled half of the 30 s window: under 540 of the 600 the window holds. At
+## STREAM_TIME_SCALE its 15 s of samples measure 20 Hz within the tolerance, even with
+## --frame-delay-ms=25, so coverage is what decides.
+func test_t09_fails_when_the_stream_stalls() -> bool:
+	rig = CheckRig.new("t09_stall", STREAM_TIME_SCALE)
+	var stall_after := roundi(T09.COLLECT_S / 2.0 * CheckContext.STREAM_HZ)
+	rig.peripherals[0] = CheckRig.StallingPeripheral.new(ProfileGen.NAME, CheckRig.ADDRESS, rig.clock, stall_after)
+	var summary: Dictionary = await rig.run([T09.new()], 1)
+	check(summary == {"T09": _entry(0, 1, 0, CheckResult.MISMATCH)}, "T09 failed: %s" % [summary])
+	var lines := rig.lines()
+	var stream: Dictionary = lines[0].detail.get("stream", {}) if not lines.is_empty() else {}
+	check(stream.get("ok") == false and stream.get("count", 999) <= stall_after and stream.get("expected") == 600.0 and stream.get("coverage", 1.0) <= 0.5,
+		"at most the %d samples, of the 600 the window holds: %s" % [stall_after, stream])
+	check(stream.get("gaps") == 0.0 and stream.get("duplicates") == 0.0 and stream.get("reordered") == 0.0,
+		"the samples that came are clean: %s" % [stream])
+	check(_problems().size() == 1 and String(_problems()[0]).contains("of the 600 samples the window holds (at least 540 wanted)"),
+		"it names the coverage: %s" % [_problems()])
+	await _finish()
+	return true
+
+## FW-1: GDBLE stops a device's notifications when its outbound buffer overflows
+## (notifications.rs:230-236), with an unsolicited notification/failed, EVENT_OVERFLOW. T09 records
+## it, fails for the samples it lost, and its unsubscribe finds the subscription gone.
+func test_t09_records_a_notification_overflow() -> bool:
+	rig = CheckRig.new("t09_overflow")
+	rig.faults["notification_overflow_after"] = 100
+	var summary: Dictionary = await rig.run([T09.new()], 1)
+	check(summary == {"T09": _entry(0, 1, 0, CheckResult.MISMATCH)}, "T09 failed: %s" % [summary])
+	var lines := rig.lines()
+	var detail: Dictionary = lines[0].detail if not lines.is_empty() else {}
+	var failures: Array = detail.get("notification_failures", [])
+	check(failures.size() == 1 and failures[0].get("code") == "EVENT_OVERFLOW"
+		and failures[0].get("message") == "Event buffer overflow: outbound_notifications"
+		and failures[0].get("at_ms", -1.0) >= 0.0 and failures[0].get("at_ms", INF) <= T09.COLLECT_S * 1000.0,
+		"the overflow, within the window: %s" % [detail])
+	check(detail.get("stream", {}).get("ok") == false and detail.get("stream", {}).get("count", 999) <= 100,
+		"the samples stopped with it: %s" % [detail.get("stream")])
+	check(_problems().any(func(problem: String) -> bool: return problem.begins_with("unsubscribing gave \"already_unsubscribed\"")),
+		"the subscription was gone at the unsubscribe: %s" % [_problems()])
 	await _finish()
 	return true
 
@@ -199,6 +247,7 @@ func test_t11_no_values_after_unsubscribing() -> bool:
 	for line in rig.lines():
 		check(line.detail.get("before", 0) >= 10 and line.detail.get("after") == 0.0,
 			"samples while subscribed, none after: %s" % [line.detail])
+		check(line.detail.get("before_expected") == 20.0, "the 1 s before-window holds 20 (FW-1): %s" % [line.detail])
 	await _finish()
 	return true
 

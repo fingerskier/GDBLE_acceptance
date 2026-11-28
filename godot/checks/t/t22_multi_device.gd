@@ -8,10 +8,14 @@ extends "res://checks/acceptance_check.gd"
 ##   exactly one per read, and each read's event must name its device (detail.counters). Each unit
 ##   counts its own reads, one per read (peripheral_state.c, as T06 relies on), so a read that
 ##   landed on the other unit breaks the run of +1 even where the counts still rise (R-P3-36).
-## - Both stream at the checks' rate (ctx.start_stream(): CheckContext.STREAM_INTERVAL_MS and
-##   STREAM_LEN) and are subscribed. COLLECT_S of each device's samples, collected over one window,
-##   pass CheckAnalysis.analyze_stream(samples, CheckContext.STREAM_HZ, RATE_TOLERANCE) on their own
-##   (detail.streams). Then it unsubscribes and stops both streams.
+## - Both stream at the checks' interval (ctx.start_stream(): CheckContext.STREAM_INTERVAL_MS), each
+##   with a sample length of its own (LENGTHS), and are subscribed. COLLECT_S of each device's
+##   samples, collected over one window, pass CheckAnalysis.analyze_stream(samples,
+##   CheckContext.STREAM_HZ, RATE_TOLERANCE, COLLECT_S, its length) on their own (detail.streams):
+##   no gap, duplicate or reordering, the rate, at least 80 of the window's 100 samples, and every
+##   sample its own unit's length. So a stream published under the other unit's address, or under
+##   both, fails and names the unit: notifications must land on the right device (spec 7.5, R-P3-49).
+##   Then it unsubscribes and stops both streams.
 ## T22 ends by disconnecting the second peripheral on every path, so the session's peripheral is
 ## the one the next checks find connected.
 
@@ -21,6 +25,10 @@ const CheckFindings = preload("res://checks/check_findings.gd")
 const READS := 10
 const COLLECT_S := 5.0
 const RATE_TOLERANCE := 0.2
+## The sample length of each unit's stream, the session's peripheral first: distinct, so each
+## sample shows which unit sent it (R-P3-49), and within ATT's minimum MTU (23 - 3 = 20 bytes), so
+## every link carries them whole.
+const LENGTHS: Array[int] = [CheckContext.STREAM_LEN, 12]
 
 func _init() -> void:
 	id = "T22"
@@ -74,12 +82,13 @@ func _read_interleaved(ctx: CheckContext, found: CheckFindings, addresses: Array
 			if not found.expect(values[index] == wanted, "%s counted %d, then %d, not %d" % [address, values[index - 1], values[index], wanted]):
 				break
 
-## Both streams over one window, each judged on its own.
+## Both streams over one window, each judged on its own, with its own sample length.
 func _stream_both(ctx: CheckContext, found: CheckFindings, addresses: Array) -> void:
 	var stream := ctx.uuids("gdble_extras/stream")
 	var routes := []
-	for address: String in addresses:
-		if not found.succeeded(await ctx.start_stream(CheckContext.STREAM_INTERVAL_MS, CheckContext.STREAM_LEN, ctx.client.manager.get_device(address)),
+	for index in addresses.size():
+		var address: String = addresses[index]
+		if not found.succeeded(await ctx.start_stream(CheckContext.STREAM_INTERVAL_MS, LENGTHS[index], ctx.client.manager.get_device(address)),
 				"starting the stream on %s" % address):
 			return
 		if not found.succeeded_with(await ctx.client.subscribe(ctx.client.manager.get_device(address), stream[0], stream[1]), null,
@@ -93,9 +102,8 @@ func _stream_both(ctx: CheckContext, found: CheckFindings, addresses: Array) -> 
 		found.succeeded_with(await ctx.client.unsubscribe(ctx.client.manager.get_device(address), stream[0], stream[1]), null,
 			"unsubscribing from %s's stream" % address)
 		found.succeeded(await ctx.gdble(&"stream_stop", PackedByteArray(), ctx.client.manager.get_device(address)), "stopping the stream on %s" % address)
-		var analysis := CheckAnalysis.analyze_stream(samples[index], CheckContext.STREAM_HZ, RATE_TOLERANCE)
+		var analysis := CheckAnalysis.analyze_stream(samples[index], CheckContext.STREAM_HZ, RATE_TOLERANCE, COLLECT_S, LENGTHS[index])
 		judged[address] = analysis
-		found.expect(analysis.ok, "in %s s %s's stream had %d gaps, %d duplicates and %d reordered samples, at %.2f Hz; wanted none, at %.1f Hz ± %d%%" % [
-			COLLECT_S, address, analysis.gaps, analysis.duplicates, analysis.reordered, analysis.rate_hz, CheckContext.STREAM_HZ,
-			roundi(RATE_TOLERANCE * 100.0)])
+		found.expect(analysis.ok, "in %s s %s's stream had %s" % [COLLECT_S, address,
+			CheckAnalysis.describe_stream(analysis, CheckContext.STREAM_HZ, RATE_TOLERANCE)])
 	found.detail["streams"] = judged

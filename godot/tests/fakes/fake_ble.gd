@@ -93,6 +93,7 @@ const ERRORS := {
 	"WRITE_FAILED": ["Write failed: %s", "写入特征值失败: %s", false],
 	"SUBSCRIBE_FAILED": ["Subscribe failed: %s", "订阅通知失败: %s", false],
 	"CANCELLED": ["Operation cancelled: %s", "操作已取消: %s", false],
+	"EVENT_OVERFLOW": ["Event buffer overflow: %s", "事件缓冲溢出: %s", true],
 }
 ## BleDevice's operation_failed names (emit_operation_failed in src/ble_device.rs).
 const OPERATION_NAMES := {
@@ -151,6 +152,18 @@ class Manager extends Node:
 	##   bring no scan/progress event and no device_updated, but still make the device connectable
 	##   (R-P3-12). A new Manager reports as usual. An injected fault, the predicted CoreBluetooth
 	##   behavior of R-P3-30 (see the header), not a mirrored GDBLE rule.
+	## - misrouted_stream: Dictionary {address: [addresses]}, all normalized. The stream notifications
+	##   of the peripheral at a key's address are published under each address of its value instead
+	##   of its own: [the other unit's] swaps two streams, [its own, the other's] mirrors it onto both,
+	##   [] drops it. A target must be connected and subscribed to the stream, as any notification's
+	##   device must. An injected GDBLE defect, for T22 (R-P3-49).
+	## - notification_overflow_after: int n. Once this Manager has published n stream notifications,
+	##   the next one overflows GDBLE's outbound buffer, once per Manager: GDBLE's stop_notifications
+	##   (src/core/notifications.rs:99-166, from :230-236). That notification is lost, an unsolicited
+	##   notification/failed with EVENT_OVERFLOW "outbound_notifications" follows, the device's
+	##   subscriptions are dropped (its pump's cleanup unsubscribes each), so an unsubscribe then gives
+	##   "already_unsubscribed", and none of its notifications arrive afterwards. An injected
+	##   condition with GDBLE's response mirrored, for T09.
 	## The double_terminal and drop_terminal faults apply to what the Manager emits: every
 	## accepted request's events, and its own rejections.
 	var faults: Dictionary = {}
@@ -192,6 +205,9 @@ class Manager extends Node:
 	var _connect_attempts := 0
 	var _wwr_dropped := false
 	var _held_sample := PackedByteArray()
+	## Stream notifications published, and whether the notification_overflow_after fault has fired.
+	var _stream_published := 0
+	var _overflowed := false
 
 	## `nearby` holds the Peripherals in range. Without a clock, the Manager runs in real time.
 	func _init(virtual_clock: VirtualClock = null, nearby: Array = []) -> void:
@@ -690,22 +706,55 @@ class Manager extends Node:
 				_deliver(peripheral, outcome.notify, outcome.value)
 
 	## GDBLE routes a notification by its characteristic UUID to the first active subscription
-	## with it: the backend's payload has no service.
+	## with it: the backend's payload has no service. The stream faults apply to the stream; with
+	## misrouted_stream, its samples go to other devices than the one that sent them.
 	func _deliver(peripheral: Peripheral, char_key: String, value: PackedByteArray) -> void:
-		var key := Wire.normalized_address(peripheral.address)
-		if _state_of(key) != Link.CONNECTED:
-			return
+		var source := Wire.normalized_address(peripheral.address)
 		var characteristic: String = ProfileGen.CHARS[char_key].uuid
-		var service := ""
+		var targets: Array = [source]
+		var values: Array = [value]
+		if char_key == STREAM:
+			targets = faults.get("misrouted_stream", {}).get(source, targets)
+			values = _stream_faults(value)
+		for key: String in targets:
+			var service := _subscribed_service(key, characteristic)
+			if service.is_empty():
+				continue
+			for each in values:
+				if char_key == STREAM and _overflows():
+					_stop_notifications(key, "outbound_notifications")
+					break
+				_emit(&"notification", &"received", 0, false, Wire.context(key, service, characteristic), each, {}, Link.CONNECTED)
+
+	## The service of `key`'s active subscription to `characteristic` while it is connected, or "".
+	func _subscribed_service(key: String, characteristic: String) -> String:
+		if _state_of(key) != Link.CONNECTED:
+			return ""
 		for active in _sessions[key].subscriptions:
 			if active[1] == characteristic:
-				service = active[0]
-				break
-		if service.is_empty():
-			return
-		var values: Array = _stream_faults(value) if char_key == STREAM else [value]
-		for each in values:
-			_emit(&"notification", &"received", 0, false, Wire.context(key, service, characteristic), each, {}, Link.CONNECTED)
+				return active[0]
+		return ""
+
+	## Whether the stream notification about to be published overflows GDBLE's outbound buffer
+	## (notification_overflow_after); it counts the ones that don't.
+	func _overflows() -> bool:
+		var after := int(faults.get("notification_overflow_after", -1))
+		if after >= 0 and not _overflowed and _stream_published >= after:
+			_overflowed = true
+			return true
+		_stream_published += 1
+		return false
+
+	## GDBLE's stop_notifications for a device whose pump runs: its subscriptions go to the pump's
+	## cleanup, which unsubscribes each in the backend, then an unsolicited notification/failed
+	## reports why. Nothing it was subscribed to notifies afterwards.
+	func _stop_notifications(key: String, source: String) -> void:
+		var session: Session = _sessions[key]
+		for pair in session.subscriptions:
+			if session.peripheral != null:
+				session.peripheral.set_ccc(session.peripheral.char_key(pair[0], pair[1]), false)
+		session.subscriptions.clear()
+		_emit(&"notification", &"failed", 0, false, Wire.context(key), null, {"code": "EVENT_OVERFLOW", "detail": source}, session.state)
 
 	func _stream_faults(sample: PackedByteArray) -> Array:
 		var sequence := sample.decode_u32(0)

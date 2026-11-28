@@ -1,13 +1,21 @@
 extends "res://checks/acceptance_check.gd"
 ## T11, unsubscribe (spec 7.5). With the checks' stream running (ctx.start_stream()) and
-## gdble_extras/stream subscribed, BEFORE_S of collecting gets at least MIN_BEFORE samples. Once
-## unsubscribe_characteristic succeeds, AFTER_S of collecting gets none, and unsubscribing again
-## gives "already_unsubscribed". Then the stream stops.
+## gdble_extras/stream subscribed, BEFORE_S of collecting gets enough samples to show the
+## subscription delivers. Once unsubscribe_characteristic succeeds, AFTER_S of collecting gets none,
+## and unsubscribing again gives "already_unsubscribed". Then the stream stops.
+##
+## The before-window is judged against its window, as T09's coverage is: it holds
+## BEFORE_S * STREAM_HZ samples (detail.before_expected, 20), and at least
+## CheckAnalysis.min_count(that, BEFORE_TOLERANCE) must come, 10 of 20 (plan Task 5's "≥ 10 in 1 s").
+## It is a count inside the window, never a rate over the samples that came, so a stream that
+## stalls or starts late shows in it.
 
+const CheckAnalysis = preload("res://checks/analysis.gd")
 const CheckFindings = preload("res://checks/check_findings.gd")
 
 const BEFORE_S := 1.0
-const MIN_BEFORE := 10
+## The share of the before-window's samples that may be missing.
+const BEFORE_TOLERANCE := 0.5
 const AFTER_S := 2.0
 
 func _init() -> void:
@@ -29,8 +37,12 @@ func run(ctx: CheckContext) -> CheckResult:
 	if not subscribed.ok:
 		return found.result()
 	var before: Array = await ctx.client.collect(address, stream[0], stream[1], BEFORE_S)
+	var expected := roundi(BEFORE_S * CheckContext.STREAM_HZ)
+	var wanted := CheckAnalysis.min_count(expected, BEFORE_TOLERANCE)
 	found.detail["before"] = before.size()
-	found.expect(before.size() >= MIN_BEFORE, "%d samples arrived in %s s while subscribed, not at least %d" % [before.size(), BEFORE_S, MIN_BEFORE])
+	found.detail["before_expected"] = expected
+	found.expect(before.size() >= wanted, "%d of the %d samples a %s s window holds arrived while subscribed, not at least %d" % [
+		before.size(), expected, BEFORE_S, wanted])
 	var unsubscribed: Dictionary = await ctx.client.unsubscribe(ctx.device, stream[0], stream[1])
 	found.succeeded_with(unsubscribed, null, "unsubscribing")
 	if unsubscribed.ok:

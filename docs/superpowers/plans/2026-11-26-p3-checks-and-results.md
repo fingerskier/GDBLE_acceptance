@@ -134,6 +134,8 @@
 
 ### Task 2: Analysis helpers
 
+> **Erratum (final fix wave, FW-1):** the `rate_hz` formula below ignores the collect window: it measures only between the first and last samples received, so a stream that stalls, starts late or comes in a burst still passes. `analyze_stream` now also takes `window_s` and requires at least `window_s × expected_hz × (1 − tolerance)` samples; P4 and P5 must not reuse the formula as written.
+
 **Files:**
 - Create: `godot/checks/analysis.gd`, `godot/tests/test_analysis.gd`
 

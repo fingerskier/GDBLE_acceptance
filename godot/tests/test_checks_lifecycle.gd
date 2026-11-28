@@ -1,9 +1,9 @@
 extends "res://tests/test_case.gd"
 ## Checks T17–T23 (plan Task 6) against FakeBle, each run by CheckRunner as a session runs it
 ## (tests/check_rig.gd): a pass test per check; fail tests for T20 (a doubled terminal event), T21
-## (failing connects) and T23 (a peripheral that keeps its alternate advertising set); T22 skipped
-## without a second peripheral; T20 after later ids and with no client left; and their registry
-## rows. Every rig is freed at the end, and no FakeBle manager outlives a test or ever has company
+## (failing connects), T22 (a misrouted counter read, stalled streams, a stream on the wrong
+## device) and T23 (a peripheral that keeps its alternate advertising set); T22 skipped without a
+## second peripheral; T20 after later ids and with no client left; and their registry rows. Every rig is freed at the end, and no FakeBle manager outlives a test or ever has company
 ## (R-P3-7). Each test's time scale keeps a long frame from deciding it (R-P3-27): the file also
 ## passes with run_tests.gd's --frame-delay-ms=25.
 
@@ -293,8 +293,13 @@ func test_t22_runs_two_peripherals_at_once() -> bool:
 		check(counters.size() == 2 and counters.values().all(func(values: Array) -> bool: return values.size() == T22.READS),
 			"ten counts from each peripheral: %s" % [counters])
 		var streams: Dictionary = line.detail.get("streams", {})
-		check(streams.size() == 2 and streams.values().all(func(stream: Dictionary) -> bool: return stream.get("ok") == true and stream.get("count", 0) >= 80),
-			"each peripheral's stream passed on its own: %s" % [streams])
+		check(streams.size() == 2 and streams.values().all(func(stream: Dictionary) -> bool:
+			return stream.get("ok") == true and stream.get("count", 0) >= 80 and stream.get("expected") == 100.0 and stream.get("wrong_length") == 0.0),
+			"each peripheral's stream passed on its own, and filled its window: %s" % [streams])
+		check(streams.get(CheckRig.ADDRESS, {}).get("length") == float(T22.LENGTHS[0]) and streams.get(SECOND_ADDRESS, {}).get("length") == float(T22.LENGTHS[1]),
+			"each unit streamed its own length (R-P3-49): %s" % [streams])
+	check(T22.LENGTHS[0] != T22.LENGTHS[1] and T22.LENGTHS.all(func(length: int) -> bool: return length >= ProfileGen.LIMITS.stream_len_min and length <= 20),
+		"the lengths differ, and fit ATT's minimum MTU: %s" % [T22.LENGTHS])
 	var second = rig.ctx.client.manager.get_device(SECOND_ADDRESS)
 	check(second != null and not second.is_connected(), "T22 reached the second peripheral, then let it go")
 	check(rig.ctx.client.active_subscriptions().is_empty(), "and left no subscription: %s" % [rig.ctx.client.active_subscriptions()])
@@ -317,6 +322,58 @@ func test_t22_fails_when_a_counter_read_is_misrouted() -> bool:
 	check(_problems() == ["%s counted 0, then 2, not 1" % CheckRig.ADDRESS, "%s counted 1, then 3, not 2" % SECOND_ADDRESS],
 		"it names each device and its first offending pair: %s" % [_problems()])
 	await _finish()
+	return true
+
+## FW-1 (final review I-1): both units' streams stop for good half-way through the 5 s window. The
+## samples that came are clean and at 20 Hz, so the rate alone passed them; T22 fails on the
+## coverage of each, naming both units.
+func test_t22_fails_when_the_streams_stall() -> bool:
+	rig = CheckRig.new("t22_stall", STREAM_TIME_SCALE)
+	var stall_after := roundi(T22.COLLECT_S / 2.0 * CheckContext.STREAM_HZ)
+	rig.peripherals[0] = CheckRig.StallingPeripheral.new(ProfileGen.NAME, CheckRig.ADDRESS, rig.clock, stall_after)
+	rig.peripherals.append(CheckRig.StallingPeripheral.new(ProfileGen.SECOND_NAME, SECOND_ADDRESS, rig.clock, stall_after))
+	var summary: Dictionary = await rig.run([T22.new()], 1)
+	check(summary == {"T22": _entry(0, 1, 0, CheckResult.MISMATCH)}, "T22 failed: %s\n%s" % [summary, _problems()])
+	var streams: Dictionary = _line_of("T22").get("detail", {}).get("streams", {})
+	check(streams.size() == 2 and streams.values().all(func(stream: Dictionary) -> bool:
+		return stream.get("ok") == false and stream.get("count", 999) <= stall_after and stream.get("gaps") == 0.0 and stream.get("wrong_length") == 0.0),
+		"each stream stopped by %d samples, cleanly: %s" % [stall_after, streams])
+	var named := _problems().filter(func(problem: String) -> bool: return problem.contains("of the 100 samples the window holds (at least 80 wanted)"))
+	check(named.size() == 2 and named[0].contains(CheckRig.ADDRESS) and named[1].contains(SECOND_ADDRESS),
+		"it names each unit's coverage: %s" % [_problems()])
+	await _finish()
+	return true
+
+## FW-2 (Codex CX5, R-P3-49): GDBLE publishes the first unit's stream under both addresses and drops
+## the second's, or swaps the two. Each route's samples are clean and at 20 Hz, so only their length
+## shows whose they are: T22 fails and names each unit that got another's stream.
+func test_t22_fails_when_a_stream_lands_on_the_wrong_device() -> bool:
+	var first := CheckRig.ADDRESS.to_lower()
+	var other := SECOND_ADDRESS.to_lower()
+	var cases := {
+		"mirrored": {"routes": {first: [first, other], other: []}, "named": [SECOND_ADDRESS]},
+		"swapped": {"routes": {first: [other], other: [first]}, "named": [CheckRig.ADDRESS, SECOND_ADDRESS]},
+	}
+	for label in cases:
+		rig = CheckRig.new("t22_%s" % label, STREAM_TIME_SCALE)
+		rig.peripherals.append(FakeBle.Peripheral.new(ProfileGen.SECOND_NAME, SECOND_ADDRESS, rig.clock))
+		rig.faults["misrouted_stream"] = cases[label].routes
+		var summary: Dictionary = await rig.run([T22.new()], 1)
+		check(summary == {"T22": _entry(0, 1, 0, CheckResult.MISMATCH)}, "%s: T22 failed: %s\n%s" % [label, summary, _problems()])
+		var streams: Dictionary = _line_of("T22").get("detail", {}).get("streams", {})
+		var wrong := []
+		for address in [CheckRig.ADDRESS, SECOND_ADDRESS]:
+			var stream: Dictionary = streams.get(address, {})
+			check(stream.get("gaps") == 0.0 and stream.get("duplicates") == 0.0 and stream.get("count", 0) >= 80,
+				"%s: %s's route got a clean, full stream: %s" % [label, address, stream])
+			if stream.get("wrong_length", 0.0) > 0.0:
+				wrong.append(address)
+		check(wrong == cases[label].named, "%s: the units that got another's samples: %s, %s" % [label, wrong, streams])
+		var problems := _problems()
+		check(problems.size() == cases[label].named.size() and cases[label].named.all(func(address: String) -> bool:
+			return problems.any(func(problem: String) -> bool: return problem.contains(address) and problem.contains("bytes long, as its own are"))),
+			"%s: it names each such unit: %s" % [label, problems])
+		await _finish()
 	return true
 
 ## Without a second peripheral, the runner skips T22 with SKIPPED_REQUIREMENT, which doesn't count

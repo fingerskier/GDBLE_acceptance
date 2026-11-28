@@ -15,12 +15,29 @@ const ProfileGen = preload("res://checks/profile_gen.gd")
 const FakeBle = preload("res://tests/fakes/fake_ble.gd")
 
 const ADDRESS := "AA:BB:CC:DD:EE:01"
+const SECOND_ADDRESS := "AA:BB:CC:DD:EE:02"
 ## The default time scale. FakeBle runs its steps, and delivers their events, once a frame, so a
 ## frame lasts its real length times the time scale in virtual time: about 350 ms here, about 1.7 s
 ## on a machine whose frames take 34 ms. A test that counts requests against a check's timeout, or
 ## times values that arrive in a frame's batch, takes a lower scale (R-P3-27).
 const TIME_SCALE := 50.0
 const RESULTS_DIR := "user://test_checks"
+
+## A peripheral whose stream stops for good after `stall_after` samples, as firmware that hangs
+## would: everything else keeps working, and no error says why the samples stopped. The final
+## review's probe (FW-1): before stream coverage, T09 and T22 passed with such a stream.
+class StallingPeripheral extends FakeBle.Peripheral:
+	var stall_after := 40
+
+	func _init(peripheral_name: String, peripheral_address: String, virtual_clock: VirtualClock, samples := 40) -> void:
+		super(peripheral_name, peripheral_address, virtual_clock)
+		stall_after = samples
+
+	func _stream_tick() -> Array:
+		if stream_seq >= stall_after:
+			return []
+		return super._stream_tick()
+
 
 var clock: VirtualClock
 ## The faults of every manager the rig makes: one dictionary, so a change applies to all of them.

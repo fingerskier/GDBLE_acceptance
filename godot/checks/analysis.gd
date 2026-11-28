@@ -175,17 +175,30 @@ static func _listed_uuids(service_uuid: String) -> Dictionary:
 			listed[ProfileGen.CHARS[key].uuid] = true
 	return listed
 
-## Judges a notify stream, `samples` being BleClient.collect()'s [{t_ms, data}] in arrival
-## order, each payload starting with a little-endian u32 sequence number. Counted separately,
-## so each fault shows once:
+## Judges a notify stream collected for `window_s` seconds, `samples` being BleClient.collect()'s
+## [{t_ms, data}] in arrival order, each payload starting with a little-endian u32 sequence number.
+## Counted separately, so each fault shows once:
 ## - gaps: sequence numbers missing from the observed range (lowest to highest), counted as
 ##   missing numbers, not missing runs; a number that arrives late is not missing;
 ## - duplicates: samples repeating a sequence number already seen;
-## - reordered: samples that are new but lower than the highest seen so far.
-## rate_hz comes from the first and last samples' times. ok needs no fault and a rate within
-## expected_hz * tolerance.
-static func analyze_stream(samples: Array, expected_hz: float, tolerance: float) -> Dictionary:
-	var result := {"count": samples.size(), "first_seq": -1, "last_seq": -1, "gaps": 0, "duplicates": 0, "reordered": 0, "rate_hz": 0.0, "ok": false}
+## - reordered: samples that are new but lower than the highest seen so far;
+## - wrong_length: samples whose payload is not `length` bytes, when a length is given (a stream
+##   another unit sent, R-P3-49), recorded beside `length`; with the default 0 any length is fine
+##   and neither key is present.
+## rate_hz comes from the first and last samples' times, so it judges the stream's pace while it
+## flowed, not how much of the window it filled. Coverage judges that: `expected` is the samples a
+## window of window_s holds at expected_hz, `coverage` the share of them that came, and a stream
+## that started late, stalled, or came in a burst has too few. ok needs no fault, a rate within
+## expected_hz * tolerance, and at least expected * (1 - tolerance) samples (min_count()).
+static func analyze_stream(samples: Array, expected_hz: float, tolerance: float, window_s: float, length := 0) -> Dictionary:
+	var expected := roundi(window_s * expected_hz)
+	var result := {"count": samples.size(), "expected": expected, "coverage": 0.0, "first_seq": -1, "last_seq": -1, "gaps": 0,
+		"duplicates": 0, "reordered": 0, "rate_hz": 0.0, "ok": false}
+	if length > 0:
+		result["length"] = length
+		result["wrong_length"] = samples.filter(func(sample: Dictionary) -> bool: return sample.data.size() != length).size()
+	if expected > 0:
+		result.coverage = snappedf(float(samples.size()) / expected, 0.001)
 	if samples.is_empty():
 		return result
 	var seen := {}
@@ -208,5 +221,21 @@ static func analyze_stream(samples: Array, expected_hz: float, tolerance: float)
 	if samples.size() > 1 and span_ms > 0:
 		result.rate_hz = (samples.size() - 1) * 1000.0 / span_ms
 	result.ok = result.gaps == 0 and result.duplicates == 0 and result.reordered == 0 \
-		and absf(result.rate_hz - expected_hz) <= expected_hz * tolerance
+		and absf(result.rate_hz - expected_hz) <= expected_hz * tolerance \
+		and samples.size() >= min_count(expected, tolerance) and result.get("wrong_length", 0) == 0
 	return result
+
+## The fewest samples analyze_stream() accepts of a window that holds `expected` of them: all but
+## the `tolerance` share, the rate's own tolerance. 540 of 600 for T09, 80 of 100 for T22.
+static func min_count(expected: int, tolerance: float) -> int:
+	return ceili(expected * (1.0 - tolerance) - 0.000001)
+
+## One line saying how a stream analyze_stream() judged compares with what was wanted, for a
+## check's problem: its coverage, faults and rate, and its wrong lengths when it has the key.
+static func describe_stream(analysis: Dictionary, expected_hz: float, tolerance: float) -> String:
+	var text := "%d of the %d samples the window holds (at least %d wanted), %d gaps, %d duplicates and %d reordered, at %.2f Hz (%.1f Hz ± %d%% wanted)" % [
+		analysis.count, analysis.expected, min_count(analysis.expected, tolerance), analysis.gaps, analysis.duplicates,
+		analysis.reordered, analysis.rate_hz, expected_hz, roundi(tolerance * 100.0)]
+	if analysis.has("wrong_length"):
+		text += ", and %d samples not %d bytes long, as its own are" % [analysis.wrong_length, analysis.length]
+	return text
