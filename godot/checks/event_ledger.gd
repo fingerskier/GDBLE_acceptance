@@ -10,10 +10,17 @@ extends RefCounted
 ## it labels the lines and plays no part in matching. The ledger only counts, so register() and
 ## record() may come in either order.
 
-## The reconnects BleClient.reconnect_device() made without a reported sighting (R-P3-30). It is
-## kept here, beside the requests, so it survives the client's retirement in
-## CheckContext.retired_ledgers; the runner records each run's share in its results.
+## The reconnects BleClient.reconnect_device() made without a reported sighting (R-P3-30), in all
+## and per normalized address, so T22's two units can be told apart (FW-8). They are kept here,
+## beside the requests, so they survive the client's retirement in CheckContext.retired_ledgers; the
+## runner records each run's share in its results.
 var reconnects_without_sighting := 0
+var reconnects_by_address := {}
+
+## Counts one reconnect to `address` without a reported sighting.
+func note_reconnect_without_sighting(address: String) -> void:
+	reconnects_without_sighting += 1
+	reconnects_by_address[address] = reconnects_by_address.get(address, 0) + 1
 
 ## Per ID: {operation, source, registered, terminals}.
 var _entries := {}

@@ -229,7 +229,8 @@ func connect_device(address: String, timeout_s := CALL_TIMEOUT_S) -> Dictionary:
 ## works. So with no sighting reported:
 ## - for an address this client's Manager never reported, no connect is tried: PERIPHERAL_NOT_FOUND;
 ## - otherwise exactly one connect_device(address, timeout_s) is made. Its success is returned and
-##   counted in ledger.reconnects_without_sighting, which the runner records in the run's results.
+##   counted in the ledger (note_reconnect_without_sighting(), in all and per address), which the
+##   runner records in the run's results.
 ##   Its failure gives PERIPHERAL_NOT_FOUND, with the connect's code and message in error.details
 ##   (connect_code, connect_message).
 ## Also predicted: GDBLE takes a device's notifications from that same cached object
@@ -250,7 +251,7 @@ func reconnect_device(address: String, timeout_s := CALL_TIMEOUT_S) -> Dictionar
 		return _result(sighting.id, false, sighting.phase, null, _harness_error(PERIPHERAL_NOT_FOUND, detail), sighting.event)
 	var attempt: Dictionary = await connect_device(address, timeout_s)
 	if attempt.ok:
-		ledger.reconnects_without_sighting += 1
+		ledger.note_reconnect_without_sighting(target)
 		return attempt
 	var code: String = attempt.error.code
 	var failed := _harness_error(PERIPHERAL_NOT_FOUND, "%s, and connecting without one failed with %s" % [detail, code],

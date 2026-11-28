@@ -29,9 +29,9 @@ const REFRESH_S := 0.25
 ## The longest a repeat's preparation (reset, reconnect) can take when the peripheral is gone, in
 ## seconds (R-P3-33); the activity line tells the user so.
 const PREPARE_MAX_S := 45
-## The detail keys worth showing for the selected row (spec 7.5, R-P3-30).
+## The detail keys worth showing for the selected row (spec 7.5, R-P3-30, FW-7, FW-8).
 const DETAIL_KEYS: Array[String] = ["cycles_passed", "slowest_cycle_ms", "violations", "streams", "connect",
-	"reconnects_without_sighting"]
+	"reconnects_without_sighting", "reconnects_without_sighting_by_address", "cleanup", "notification_failures"]
 const PLACEHOLDER := "-"
 
 ## One run finished: its summary and the exit code CheckCli would give.

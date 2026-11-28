@@ -244,29 +244,32 @@ func wait_until(condition: Callable, within_s: float) -> bool:
 
 ## A repeat's preparation (spec 7.4): drop_subscriptions() (R-P3-20), ensure_connected(), then
 ## btleplug reset_state and gdble stream_stop. Returns the first failure, or the last write's
-## result.
+## result, with drop_subscriptions()' `cleanup` notes when it fell back.
 func reset_peripheral() -> Dictionary:
 	var dropped := await drop_subscriptions()
 	if not dropped.ok:
 		return dropped
-	var connected := await ensure_connected()
-	if not connected.ok:
-		return connected
-	var reset := await btleplug(&"reset_state")
-	if not reset.ok:
-		return reset
-	return await gdble(&"stream_stop")
+	var outcome := await ensure_connected()
+	if outcome.ok:
+		outcome = await btleplug(&"reset_state")
+	if outcome.ok:
+		outcome = await gdble(&"stream_stop")
+	return _with_cleanup(outcome, dropped.get("cleanup", []))
 
 ## Ends every subscription the session's client still holds (R-P3-20). The peripheral's reset
 ## (btleplug reset_state, the firmware's ps_reset) keeps a link's CCCs, so a subscription that a
 ## failed repeat left would outlive it, and the next repeat's subscribe would give
 ## "already_subscribed". Each one is unsubscribed. When an unsubscribe fails, its device is
 ## disconnected instead, which ends all of its subscriptions with the link; reset_peripheral()
-## then connects the session's peripheral again. Returns ok, or the failure of that disconnect.
+## then connects the session's peripheral again. Each such fallback leaves a note (FW-7):
+## {address, service, characteristic, unsubscribe_failed: the unsubscribe's error code,
+## disconnected: whether the disconnect succeeded}. Returns ok, or the failure of that disconnect,
+## with the notes in `cleanup` when there are any; the runner records them in the result.
 func drop_subscriptions() -> Dictionary:
 	await _halt_if_stale()
 	if not is_instance_valid(client):
 		return _success(null)
+	var notes := []
 	var active: Dictionary = client.active_subscriptions()
 	for address: String in active:
 		for pair: Array in active[address]:
@@ -279,10 +282,12 @@ func drop_subscriptions() -> Dictionary:
 				continue
 			var unlinked: Dictionary = await client.disconnect_device(client.manager.get_device(address))
 			await _halt_if_stale()
+			notes.append({"address": address, "service": pair[0], "characteristic": pair[1],
+				"unsubscribe_failed": dropped.error.code, "disconnected": unlinked.ok})
 			if not unlinked.ok:
-				return unlinked
+				return _with_cleanup(unlinked, notes)
 			break
-	return _success(null)
+	return _with_cleanup(_success(null), notes)
 
 ## A client bound to a new manager from manager_factory, initialized unless `initialize` is false
 ## (T01 initializes its own). The session's client and manager are first freed in good order
@@ -408,6 +413,14 @@ func _command(family: String, op: StringName, args: PackedByteArray, key: String
 	var written: Dictionary = await client.write(receiver, characteristic[0], characteristic[1], data, true)
 	await _halt_if_stale()
 	return written
+
+## `result`, with `notes` as its `cleanup` when there are any.
+func _with_cleanup(result: Dictionary, notes: Array) -> Dictionary:
+	if notes.is_empty():
+		return result
+	var noted := result.duplicate()
+	noted["cleanup"] = notes
+	return noted
 
 func _success(value) -> Dictionary:
 	return {"ok": true, "id": 0, "phase": &"", "value": value, "error": _error("", ""), "event": {}}

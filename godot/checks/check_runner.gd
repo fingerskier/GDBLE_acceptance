@@ -14,7 +14,10 @@ extends Node
 ##    (ctx.drop_subscriptions(), R-P3-20), since the peripheral's reset keeps a link's CCCs, so no
 ##    subscription a repeat made outlives it. A check that starts disconnected is then
 ##    disconnected, and gets ADVERTISING_RESUME_S, since the Pico W advertises only while
-##    unconnected. A preparation that fails is the repeat's result.
+##    unconnected. A preparation that fails is the repeat's result. When a leftover wouldn't
+##    unsubscribe and the preparation disconnected its device instead, that repeat's result says
+##    so in detail.cleanup (FW-7): the line of the repeat after the one that left the
+##    subscription, which may be the next check's first.
 ## 4. Races each repeat against check.timeout_s on the session clock. A timeout records
 ##    fail(HARNESS_TIMEOUT), freezes and frees the session's client, then replaces the manager: the
 ##    old one is freed, and gone, before manager_factory makes the new one (R-P3-7).
@@ -73,6 +76,9 @@ var _writer: ResultsWriter
 var _summary := {}
 ## Why discovery found no peripheral, or no second one: {peripheral, second} error dictionaries.
 var _discovery_errors := {}
+## Discovery's reconnects without a reported sighting, by address, until the first result of a
+## check that needs a peripheral carries them (FW-8).
+var _discovery_reconnects := {}
 
 ## Runs `checks` (AcceptanceChecks) and returns {check_id: {passes, runs, skipped, last_error}}.
 ## `runs` counts every result but a SKIPPED_REQUIREMENT skip, and `skipped` every skip (R-P3-15).
@@ -94,7 +100,9 @@ func run(checks: Array, repeat_override: int, ctx: CheckContext, writer: Results
 	_summary = {}
 	for check in ordered:
 		_summary[check.id] = {"passes": 0, "runs": 0, "skipped": 0, "last_error": ""}
+	var before_discovery := _reconnect_counts()
 	await _discover(ordered)
+	_discovery_reconnects = _reconnects_since(before_discovery)
 	for check in ordered:
 		if _cancelled:
 			break
@@ -219,7 +227,7 @@ func _read_text(step: CheckContext, key: String):
 func _run_check(check: AcceptanceCheck, repeat_override: int) -> void:
 	var gap := _missing_requirement(check)
 	if not gap.is_empty():
-		_record(check, 1, CheckResult.skip(gap.code, gap.detail), 0)
+		_record(check, 1, _noted(check, CheckResult.skip(gap.code, gap.detail), _reconnect_counts()), 0)
 		return
 	var repeats := check.repeat
 	if repeat_override > 0 and check.repeat == AcceptanceCheck.DEFAULT_REPEAT:
@@ -228,16 +236,18 @@ func _run_check(check: AcceptanceCheck, repeat_override: int) -> void:
 		if _cancelled:
 			return
 		var counted := _reconnect_counts()
+		var cleanup := []
 		if check.requires.has("peripheral") and not NO_RESET.has(check.id):
 			var prepared := await _in_step(_prepare.bind(check), 0.0, STEP_PREPARATION, check.id)
 			if _cancelled:
 				return
 			var preparation: Dictionary = prepared.value if prepared.value is Dictionary else {}
+			cleanup = preparation.get("cleanup", [])
 			if not preparation.get("ok", false):
 				var error: Dictionary = preparation.get("error", {})
 				var code: String = error.get("code", CheckResult.HARNESS_ERROR)
 				var unprepared := CheckResult.fail(code, {"stage": "prepare", "error": error})
-				_record(check, run_number, _with_reconnects(unprepared, counted), 0)
+				_record(check, run_number, _noted(check, unprepared, counted, cleanup), 0)
 				continue
 		var started := _session.clock.now_ms()
 		var outcome := await _in_step(Callable(check, &"run"), check.timeout_s, STEP_RUN, check.id)
@@ -246,37 +256,59 @@ func _run_check(check: AcceptanceCheck, repeat_override: int) -> void:
 		var elapsed := _session.clock.now_ms() - started
 		if outcome.timed_out:
 			var timed_out := CheckResult.fail(CheckResult.HARNESS_TIMEOUT, {"timeout_s": check.timeout_s})
-			_record(check, run_number, _with_reconnects(timed_out, counted), elapsed)
+			_record(check, run_number, _noted(check, timed_out, counted, cleanup), elapsed)
 			await _in_step(_replace_manager, 0.0, STEP_REPLACEMENT, check.id)
 		else:
-			_record(check, run_number, _with_reconnects(_as_result(outcome.value), counted), elapsed)
+			_record(check, run_number, _noted(check, _as_result(outcome.value), counted, cleanup), elapsed)
 
-## Each client ledger the session can see now (the retired clients' and the session client's),
-## with its count of reconnects without a reported sighting (R-P3-30).
+## Each client ledger the session can see now (the retired, abandoned and session clients'), with
+## its reconnects without a reported sighting by address (R-P3-30): {ledger: {address: count}}.
 func _reconnect_counts() -> Dictionary:
-	var ledgers: Array = _session.retired_ledgers.duplicate()
+	var ledgers: Array = _session.retired_ledgers + _session.abandoned_ledgers
 	if is_instance_valid(_session.client):
 		ledgers.append(_session.client.ledger)
 	var counts := {}
 	for ledger in ledgers:
-		counts[ledger] = ledger.reconnects_without_sighting
+		counts[ledger] = ledger.reconnects_by_address.duplicate()
 	return counts
 
-## `result`, with detail.reconnects_without_sighting when the repeat whose counts were `before`
-## (_reconnect_counts(), taken ahead of its preparation) made any: the run's and its preparation's,
-## summed over every client they used, the retired ones included. The ledger of a client abandoned
-## at a timeout still counts if `before` has it. Only clients the runner can see write to a ledger
-## (a frozen client's calls never return, R-P3-17), and the runner writes the result.
-func _with_reconnects(result: CheckResult, before: Dictionary) -> CheckResult:
+## The reconnects without a reported sighting made since `before` (_reconnect_counts()), by
+## address, summed over every client: those the session can see now, and any `before` saw that it
+## no longer does. Only clients the runner can see write to a ledger (a frozen client's calls never
+## return, R-P3-17).
+func _reconnects_since(before: Dictionary) -> Dictionary:
 	var now := _reconnect_counts()
 	for ledger in before:
 		if not now.has(ledger):
-			now[ledger] = ledger.reconnects_without_sighting
-	var made := 0
+			now[ledger] = ledger.reconnects_by_address.duplicate()
+	var made := {}
 	for ledger in now:
-		made += now[ledger] - before.get(ledger, 0)
-	if made > 0:
-		result.detail["reconnects_without_sighting"] = made
+		for address in now[ledger]:
+			var since: int = now[ledger][address] - before.get(ledger, {}).get(address, 0)
+			if since > 0:
+				made[address] = made.get(address, 0) + since
+	return made
+
+## `result`, with what the harness did around the repeat in detail:
+## - reconnects_without_sighting, and reconnects_without_sighting_by_address, when the repeat
+##   whose counts were `before` (_reconnect_counts(), taken ahead of its preparation) made any: the
+##   run's and its preparation's, over every client they used. Discovery's are added to the first
+##   result of a check that needs a peripheral (FW-8).
+## - cleanup: the preparation's notes of a leftover subscription that wouldn't end (FW-7).
+func _noted(check: AcceptanceCheck, result: CheckResult, before: Dictionary, cleanup := []) -> CheckResult:
+	var made := _reconnects_since(before)
+	if not _discovery_reconnects.is_empty() and (check.requires.has("peripheral") or check.requires.has("second_peripheral")):
+		for address in _discovery_reconnects:
+			made[address] = made.get(address, 0) + _discovery_reconnects[address]
+		_discovery_reconnects = {}
+	if not made.is_empty():
+		var total := 0
+		for address in made:
+			total += made[address]
+		result.detail["reconnects_without_sighting"] = total
+		result.detail["reconnects_without_sighting_by_address"] = made
+	if not cleanup.is_empty():
+		result.detail["cleanup"] = cleanup
 	return result
 
 ## {} when `check` can run, else {code, detail} of its skip.
@@ -292,15 +324,17 @@ func _missing_requirement(check: AcceptanceCheck) -> Dictionary:
 	return {}
 
 ## A repeat's preparation: reset the peripheral, then, for a check that starts disconnected,
-## disconnect and give the peripheral ADVERTISING_RESUME_S to advertise again.
+## disconnect and give the peripheral ADVERTISING_RESUME_S to advertise again. The reset's
+## `cleanup` notes stay on what it returns.
 func _prepare(step: CheckContext, check: AcceptanceCheck) -> Dictionary:
 	var reset := await step.reset_peripheral()
 	if not reset.ok or check.start_state != &"disconnected":
 		return reset
 	var dropped: Dictionary = await step.client.disconnect_device(step.device)
-	if not dropped.ok:
-		return dropped
-	await step.clock.sleep(ADVERTISING_RESUME_S)
+	if dropped.ok:
+		await step.clock.sleep(ADVERTISING_RESUME_S)
+	if reset.has("cleanup"):
+		dropped["cleanup"] = reset.cleanup
 	return dropped
 
 ## After a timeout the session's client is already frozen and freed. ensure_client() frees the

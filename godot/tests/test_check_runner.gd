@@ -604,6 +604,7 @@ func test_leftover_subscription_ends_before_the_reset() -> bool:
 		"each later preparation unsubscribed notify/notify before the reset's write: %s" % [order])
 	check(disconnect_times.is_empty(), "no link was dropped for it: %s" % [disconnect_times])
 	check(ctx.client.ledger.violations().is_empty(), "ledger: %s" % [ctx.client.ledger.violations()])
+	check(_lines().all(func(line: Dictionary) -> bool: return not line.detail.has("cleanup")), "a clean unsubscribe leaves no cleanup note")
 	await _finish()
 	return true
 
@@ -623,6 +624,34 @@ func test_leftover_that_wont_unsubscribe_drops_the_link() -> bool:
 	var violations := ctx.client.ledger.violations()
 	check(violations.size() == 1 and violations[0].contains("(unsubscribe, ") and violations[0].ends_with(": 0 terminal events"),
 		"only the unsubscribe that never ended lacks its terminal event: %s" % [violations])
+	# FW-7: the fallback leaves a trace, on the line of the repeat whose preparation fell back.
+	var lines := _lines()
+	var notify: Array = ctx.uuids("notify/notify")
+	check(lines.size() == 2 and not lines[0].detail.has("cleanup") and lines[1].detail.get("cleanup") == [{
+		"address": ADDRESS.to_lower(), "service": notify[0], "characteristic": notify[1],
+		"unsubscribe_failed": CheckResult.HARNESS_TIMEOUT, "disconnected": true}],
+		"the second repeat's line says its preparation dropped the link: %s" % [lines.map(func(line: Dictionary): return line.detail)])
+	await _finish()
+	return true
+
+## FW-7: when the fallback's disconnect fails too, the preparation fails with it, and the line says
+## what the cleanup tried. (Its unsubscribe never gets a terminal event, and its disconnect's comes
+## too late: both end with the client's HARNESS_TIMEOUT.)
+func test_leftover_whose_disconnect_fails_fails_the_preparation() -> bool:
+	_start("leftover_stuck_link")
+	faults["drop_terminal"] = &"unsubscribe"
+	faults["delay_terminal"] = &"disconnect"
+	faults["delay_terminal_ms"] = 100000
+	var left := LeftSubscribedCheck.new("T09", 2)
+	var summary: Dictionary = await runner.run([left], 0, ctx, writer)
+	check(summary == {"T09": _entry(0, 2, 0, CheckResult.HARNESS_TIMEOUT)}, "the second repeat's preparation failed: %s" % [summary])
+	check(left.values == [null], "so only the first repeat ran: %s" % [left.values])
+	var lines := _lines()
+	var prepared: Dictionary = lines[1].detail if lines.size() == 2 else {}
+	check(prepared.get("stage") == "prepare" and prepared.get("error", {}).get("code") == CheckResult.HARNESS_TIMEOUT
+		and prepared.get("cleanup", [{}])[0].get("unsubscribe_failed") == CheckResult.HARNESS_TIMEOUT
+		and prepared.get("cleanup", [{}])[0].get("disconnected") == false,
+		"its line names the failed disconnect and the cleanup it was for: %s" % [prepared])
 	await _finish()
 	return true
 

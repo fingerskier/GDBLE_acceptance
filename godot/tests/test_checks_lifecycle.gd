@@ -175,9 +175,10 @@ func test_t18_disconnects_both_ways() -> bool:
 	return true
 
 ## R-P3-30. With faults.unreported_resighting the session's Manager reports the peripheral once, in
-## discovery, so every later reconnect goes without a sighting. T15 leaves the peripheral
-## disconnected, so T18's preparation reconnects once before T18 reconnects twice itself. T18's
-## result counts each of them, and T15's, which made none, carries no count.
+## discovery, so every later reconnect goes without a sighting: discovery's own, to read the Device
+## Information, among them. T15 leaves the peripheral disconnected, so T18's preparation reconnects
+## once before T18 reconnects twice itself. T18's result counts each of them, and T15's, which
+## made none, carries discovery's one, as the first result of a peripheral check (FW-8).
 func test_reconnects_without_sighting_reach_results() -> bool:
 	rig = CheckRig.new("reconnects")
 	rig.faults["unreported_resighting"] = true
@@ -197,8 +198,47 @@ func test_reconnects_without_sighting_reach_results() -> bool:
 	check(reconnects == 3, "T18's preparation reconnected once and T18 twice: %d connects" % reconnects)
 	check(int(_line_of("T18").get("detail", {}).get("reconnects_without_sighting", -1)) == reconnects,
 		"T18's result counts its reconnects without a sighting, preparation included: %s" % [_line_of("T18").get("detail")])
-	check(not _line_of("T15").get("detail", {}).has("reconnects_without_sighting"), "T15 made none, so its result has no count: %s"
-		% [_line_of("T15").get("detail")])
+	var address := CheckRig.ADDRESS.to_lower()
+	check(_line_of("T18").get("detail", {}).get("reconnects_without_sighting_by_address") == {address: float(reconnects)},
+		"and by address: %s" % [_line_of("T18").get("detail")])
+	check(int(_line_of("T15").get("detail", {}).get("reconnects_without_sighting", -1)) == 1
+		and _line_of("T15").get("detail", {}).get("reconnects_without_sighting_by_address") == {address: 1.0},
+		"T15 made none, so its result carries only discovery's one: %s" % [_line_of("T15").get("detail")])
+	check(_ledger_reconnects() == 1 + reconnects, "every reconnect without a sighting is on a line: the ledgers count %d" % _ledger_reconnects())
+	await _finish()
+	return true
+
+## FW-8 (final review m-2): discovery reads the Device Information over a reconnect, which goes
+## without a sighting here. Its count reaches the first result line, and no later one.
+func test_discovery_reconnect_reaches_the_first_result() -> bool:
+	rig = CheckRig.new("discovery_reconnect")
+	rig.faults["unreported_resighting"] = true
+	var summary: Dictionary = await rig.run([T18.new()], 2)
+	check(summary == {"T18": _entry(2, 2, 0, "")}, "T18 passed twice: %s\n%s" % [summary, _problems()])
+	var counts := rig.lines().map(func(line: Dictionary) -> int: return int(line.detail.get("reconnects_without_sighting", 0)))
+	# T18 reconnects twice a run; the first run's line adds discovery's one.
+	check(counts == [3, 2], "the first line carries discovery's reconnect too: %s" % [counts])
+	check(_ledger_reconnects() == 5, "and the lines account for every one the ledgers counted: %d" % _ledger_reconnects())
+	await _finish()
+	return true
+
+## FW-8 (final review m-3): T22's reconnects are counted per unit, so a results reader can tell which
+## unit's resighting went unreported. The fault starts with the first preparation: discovery's scans,
+## which report both units, must still find the second by its name.
+func test_t22_counts_reconnects_per_unit() -> bool:
+	rig = CheckRig.new("t22_reconnects", STREAM_TIME_SCALE)
+	rig.peripherals.append(FakeBle.Peripheral.new(ProfileGen.SECOND_NAME, SECOND_ADDRESS, rig.clock))
+	var faults := rig.faults
+	rig.runner.step_changed.connect(func(kind: String, _check_id: String) -> void:
+		if kind == CheckRunner.STEP_PREPARATION:
+			faults["unreported_resighting"] = true)
+	var summary: Dictionary = await rig.run([T22.new()], 1)
+	check(summary == {"T22": _entry(1, 1, 0, "")}, "T22 passed: %s\n%s" % [summary, _problems()])
+	var detail: Dictionary = _line_of("T22").get("detail", {})
+	# T22 starts disconnected, so it reconnects to the first unit, and its first connect to the second,
+	# which discovery saw but never connected, goes without a sighting too.
+	check(detail.get("reconnects_without_sighting_by_address") == {CheckRig.ADDRESS.to_lower(): 1.0, SECOND_ADDRESS.to_lower(): 1.0}
+		and detail.get("reconnects_without_sighting") == 2.0, "each unit's count: %s" % [detail])
 	await _finish()
 	return true
 
@@ -486,6 +526,16 @@ func _line_of(check_id: String) -> Dictionary:
 		if line.get("check") == check_id:
 			return line
 	return {}
+
+## The reconnects without a sighting that every ledger of the session counted.
+func _ledger_reconnects() -> int:
+	var ledgers: Array = rig.ctx.retired_ledgers + rig.ctx.abandoned_ledgers
+	if is_instance_valid(rig.ctx.client):
+		ledgers.append(rig.ctx.client.ledger)
+	var total := 0
+	for ledger in ledgers:
+		total += ledger.reconnects_without_sighting
+	return total
 
 ## Every problem the session's results lines record.
 func _problems() -> Array:
