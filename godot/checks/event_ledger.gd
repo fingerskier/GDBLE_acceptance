@@ -30,6 +30,10 @@ func record(event: Dictionary, source: String) -> void:
 		return
 	_entry(id, event.get("operation", &""), source).terminals += 1
 
+## How many request IDs were registered.
+func request_count() -> int:
+	return _entries.values().filter(func(entry: Dictionary) -> bool: return entry.registered).size()
+
 ## One line per registered ID whose terminal count isn't one, and per terminal event of an ID
 ## that was never registered, in ID order.
 func violations() -> PackedStringArray:

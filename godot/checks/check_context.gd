@@ -38,6 +38,12 @@ const PERIPHERAL_NOT_FOUND := "PERIPHERAL_NOT_FOUND"
 const STREAM_INTERVAL_MS := 50
 const STREAM_LEN := 20
 const STREAM_HZ := 1000.0 / STREAM_INTERVAL_MS
+## How often wait_until() looks again, in virtual seconds.
+const POLL_S := 0.05
+## How soon after a command that makes the peripheral drop the link the drop must show: T17's
+## 3 s after btleplug trigger_disconnect (plan Task 6), which T19 (gdble go_silent) and T23 use as
+## well. The firmware drops the link ProfileGen.LIMITS.disconnect_delay_ms after the command.
+const DROP_WITHIN_S := 3.0
 
 ## The client of the session's manager, or null until a helper makes one.
 var client: BleClient
@@ -150,18 +156,30 @@ func ensure_client() -> Dictionary:
 	await _halt_if_stale()
 	return init
 
-## Connects to the session's peripheral and discovers its services when needed (R-P3-12). After
-## any disconnect, connecting needs a fresh scan sighting, so a disconnected peripheral is
-## reconnected with client.reconnect_device(). Each new link needs discover before GATT work, so a
-## link whose services are not known yet is discovered. Returns ok with the connected device as
-## `value`, now also `device`, or the result of the call that failed.
+## Connects to the session's peripheral and discovers its services when needed
+## (ensure_connected_to()). Returns ok with the connected device as `value`, now also `device`, or
+## the result of the call that failed.
 func ensure_connected() -> Dictionary:
 	var init := await ensure_client()
 	if not init.ok:
 		return init
 	if peripheral.is_empty():
 		return _failure(PERIPHERAL_NOT_FOUND, "%s was not found in this session" % name)
-	var address: String = peripheral.address
+	var linked := await ensure_connected_to(peripheral.address)
+	if linked.ok:
+		_adopt(client, manager, linked.value)
+	return linked
+
+## Connects to the peripheral at `address` and discovers its services when needed (R-P3-12). After
+## any disconnect, connecting needs a fresh scan sighting, so a disconnected device is reconnected
+## with client.reconnect_device(). Each new link needs discover before GATT work, so a link whose
+## services are not known yet is discovered. Returns ok with the connected device as `value`, or
+## the result of the call that failed. Unlike ensure_connected(), it leaves `device` alone, so T22
+## connects its second peripheral with it.
+func ensure_connected_to(address: String) -> Dictionary:
+	var init := await ensure_client()
+	if not init.ok:
+		return init
 	var handle = client.manager.get_device(address)
 	if handle == null or not handle.is_connected():
 		var linked: Dictionary = await client.reconnect_device(address)
@@ -174,23 +192,46 @@ func ensure_connected() -> Dictionary:
 		await _halt_if_stale()
 		if not discovered.ok:
 			return discovered
-	_adopt(client, manager, handle)
 	return _success(handle)
 
 ## Writes btleplug's opcode `op` (a key of ProfileGen.OPCODES.btleplug), then `args`, with
-## response to control/control_point of `device`.
-func btleplug(op: StringName, args := PackedByteArray()) -> Dictionary:
-	return await _command("btleplug", op, args, "control/control_point")
+## response to control/control_point of `device`, or of `target` (another peripheral's device).
+func btleplug(op: StringName, args := PackedByteArray(), target = null) -> Dictionary:
+	return await _command("btleplug", op, args, "control/control_point", target)
 
 ## Writes gdble's opcode `op` (a key of ProfileGen.OPCODES.gdble), then `args`, with response to
-## gdble_extras/gdble_control of `device`.
-func gdble(op: StringName, args := PackedByteArray()) -> Dictionary:
-	return await _command("gdble", op, args, "gdble_extras/gdble_control")
+## gdble_extras/gdble_control of `device`, or of `target`.
+func gdble(op: StringName, args := PackedByteArray(), target = null) -> Dictionary:
+	return await _command("gdble", op, args, "gdble_extras/gdble_control", target)
 
 ## gdble's stream_start, with its arguments as spec 6.3 lays them out: the interval in ms as a
-## little-endian u16, then the sample length in bytes. The checks' stream by default.
-func start_stream(interval_ms := STREAM_INTERVAL_MS, length := STREAM_LEN) -> Dictionary:
-	return await gdble(&"stream_start", PackedByteArray([interval_ms & 0xFF, (interval_ms >> 8) & 0xFF, length]))
+## little-endian u16, then the sample length in bytes. The checks' stream by default, on `device`
+## or `target`.
+func start_stream(interval_ms := STREAM_INTERVAL_MS, length := STREAM_LEN, target = null) -> Dictionary:
+	return await gdble(&"stream_start", PackedByteArray([interval_ms & 0xFF, (interval_ms >> 8) & 0xFF, length]), target)
+
+## Whether the session client's device for `address` is connected; false with no client or no
+## device for it.
+func is_linked(address: String) -> bool:
+	if not is_instance_valid(client):
+		return false
+	var handle = client.manager.get_device(address)
+	return handle != null and handle.is_connected()
+
+## Waits until `condition` holds, looking again every POLL_S of this context's clock, for at most
+## `within_s` virtual seconds. Returns whether it held when last looked at, which may be up to a
+## frame after `within_s`. For what comes without a request of the check's own, such as the
+## peripheral dropping the link: a condition reads ctx afresh each time (R-P3-22).
+func wait_until(condition: Callable, within_s: float) -> bool:
+	await _halt_if_stale()
+	var deadline := clock.now_ms() + ceili(maxf(within_s, 0.0) * 1000.0)
+	while not condition.call():
+		var left_ms := deadline - clock.now_ms()
+		if left_ms <= 0:
+			return false
+		await clock.sleep(minf(POLL_S, left_ms / 1000.0))
+		await _halt_if_stale()
+	return true
 
 ## A repeat's preparation (spec 7.4): drop_subscriptions() (R-P3-20), ensure_connected(), then
 ## btleplug reset_state and gdble stream_stop. Returns the first failure, or the last write's
@@ -344,17 +385,18 @@ func _halt_if_stale() -> void:
 	if _stale:
 		await _never
 
-func _command(family: String, op: StringName, args: PackedByteArray, key: String) -> Dictionary:
+func _command(family: String, op: StringName, args: PackedByteArray, key: String, target = null) -> Dictionary:
 	await _halt_if_stale()
 	var opcodes: Dictionary = ProfileGen.OPCODES[family]
 	if not opcodes.has(String(op)):
 		return _failure("INVALID_ARGUMENT", "ProfileGen has no %s opcode %s" % [family, op])
-	if not is_instance_valid(client) or device == null:
+	var receiver = device if target == null else target
+	if not is_instance_valid(client) or receiver == null:
 		return _failure("NOT_CONNECTED", "no connected device; call ensure_connected() first")
 	var data := PackedByteArray([opcodes[String(op)]])
 	data.append_array(args)
-	var target := uuids(key)
-	var written: Dictionary = await client.write(device, target[0], target[1], data, true)
+	var characteristic := uuids(key)
+	var written: Dictionary = await client.write(receiver, characteristic[0], characteristic[1], data, true)
 	await _halt_if_stale()
 	return written
 

@@ -86,8 +86,11 @@ var _scan_end := {}
 ## Active subscriptions by normalized address: [service_uuid, characteristic_uuid] pairs, in the
 ## order they were made.
 var _subscriptions := {}
-## Running collect() windows by wait ID: {route, samples}.
+## Running collect_each() windows by wait ID: {routes, samples}, one sample list per route.
 var _collectors := {}
+## Requests start_read() made whose result_of() hasn't been taken, by request ID: {id, operation,
+## wait, timeout_s}.
+var _started := {}
 ## Set for good by freeze().
 var _frozen := false
 
@@ -237,6 +240,30 @@ func read(device, service_uuid: String, characteristic_uuid: String, timeout_s :
 	var id: int = device.read_characteristic(service_uuid, characteristic_uuid)
 	return await _request(id, &"read", _source(device), timeout_s)
 
+## read() without the wait: submits the read and opens its wait, then returns its request ID at
+## once, so several requests can be in flight together (T17). Each wait is open before the next
+## request is made, so a request GDBLE refuses at once still reports its own error. Pass the ID to
+## result_of(), once, for what read() would have returned. A frozen client submits nothing and
+## returns 0, whose result_of() never returns.
+func start_read(device, service_uuid: String, characteristic_uuid: String, timeout_s := CALL_TIMEOUT_S) -> int:
+	if _frozen:
+		return 0
+	watch(device)
+	var id: int = device.read_characteristic(service_uuid, characteristic_uuid)
+	_started[id] = _start(id, &"read", _source(device), timeout_s)
+	return id
+
+## The result of the request start_read() returned `id` for, as read() returns it: at once when its
+## terminal event, or its timeout, has come, else when it comes.
+func result_of(id: int) -> Dictionary:
+	await _halt_if_frozen()
+	if not _started.has(id):
+		push_error("BleClient.result_of(): no started request %d, or its result was taken" % id)
+		return _result(id, false, &"", null, _harness_error("INVALID_ARGUMENT", "no started request %d" % id), {})
+	var ticket: Dictionary = _started[id]
+	_started.erase(id)
+	return await _finish(ticket)
+
 func write(device, service_uuid: String, characteristic_uuid: String, data: PackedByteArray, with_response: bool, timeout_s := CALL_TIMEOUT_S) -> Dictionary:
 	await _halt_if_frozen()
 	watch(device)
@@ -290,9 +317,16 @@ func await_request(id: int, operation: StringName, device: RefCounted = null, ti
 ## The notifications routed to (address, service_uuid, characteristic_uuid) during the next
 ## `seconds` of virtual time, as [{t_ms, data}].
 func collect(address: String, service_uuid: String, characteristic_uuid: String, seconds: float) -> Array:
+	var each: Array = await collect_each([[address, service_uuid, characteristic_uuid]], seconds)
+	return each[0]
+
+## collect() for several routes over the same `seconds`: `routes` holds [address, service_uuid,
+## characteristic_uuid] triples, and the result one [{t_ms, data}] list per route, in their order.
+func collect_each(routes: Array, seconds: float) -> Array:
 	await _halt_if_frozen()
 	var wait_id := _open_wait(seconds)
-	_collectors[wait_id] = {"route": _route(address, service_uuid, characteristic_uuid), "samples": []}
+	var keys := routes.map(func(route: Array) -> String: return _route(route[0], route[1], route[2]))
+	_collectors[wait_id] = {"routes": keys, "samples": keys.map(func(_key: String) -> Array: return [])}
 	await _wait_for(wait_id)
 	var samples: Array = _collectors[wait_id].samples
 	_collectors.erase(wait_id)
@@ -307,14 +341,24 @@ func _submit_disconnect(device) -> int:
 	return device.disconnect()
 
 func _request(id: int, operation: StringName, source: String, timeout_s: float) -> Dictionary:
+	return await _finish(_start(id, operation, source, timeout_s))
+
+## Registers a request in the ledger and opens its wait, before any handler can run. Returns what
+## _finish() needs.
+func _start(id: int, operation: StringName, source: String, timeout_s: float) -> Dictionary:
 	ledger.register(id, operation, source)
 	var wait_id := _open_wait(timeout_s)
 	_requests[id] = wait_id
-	var wait: Dictionary = await _wait_for(wait_id)
-	if _requests.get(id) == wait_id:
-		_requests.erase(id)
+	return {"id": id, "operation": operation, "wait": wait_id, "timeout_s": timeout_s}
+
+## Waits until the request _start() began has its terminal event, or its timeout, and returns the
+## call's result.
+func _finish(ticket: Dictionary) -> Dictionary:
+	var wait: Dictionary = await _wait_for(ticket.wait)
+	if _requests.get(ticket.id) == ticket.wait:
+		_requests.erase(ticket.id)
 	if wait.timed_out:
-		return _timed_out(id, operation, wait, timeout_s)
+		return _timed_out(ticket.id, ticket.operation, wait, ticket.timeout_s)
 	return _from_event(wait.event)
 
 func _on_manager_event(event: Dictionary) -> void:
@@ -380,8 +424,9 @@ func _on_notification(event: Dictionary) -> void:
 	var t_ms := clock.now_ms()
 	var route := _route(address, service, characteristic)
 	for collector in _collectors.values():
-		if collector.route == route:
-			collector.samples.append({"t_ms": t_ms, "data": data})
+		var index: int = collector.routes.find(route)
+		if index >= 0:
+			collector.samples[index].append({"t_ms": t_ms, "data": data})
 	value_received.emit(address, service, characteristic, data, t_ms)
 
 ## Keeps the active subscriptions from successful terminal events, whoever made the request.

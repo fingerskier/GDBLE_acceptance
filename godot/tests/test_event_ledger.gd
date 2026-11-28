@@ -39,6 +39,19 @@ func test_unregistered_terminal_is_a_violation() -> bool:
 	check(ledger.violations().is_empty(), "ID 9, once registered, has its one terminal: %s" % [ledger.violations()])
 	return true
 
+## T20 records how many requests it audited: the registered IDs, not the events.
+func test_request_count_counts_registered_ids() -> bool:
+	var ledger := EventLedger.new()
+	check(ledger.request_count() == 0, "a new ledger has none: %d" % ledger.request_count())
+	ledger.register(4, &"read", SOURCE)
+	ledger.register(4, &"read", SOURCE)
+	ledger.register(5, &"write", SOURCE)
+	ledger.register(0, &"scan", "manager") # Not a request.
+	ledger.record(_event(4, &"read", &"succeeded", true), SOURCE)
+	ledger.record(_event(6, &"connect", &"failed", true), SOURCE) # Never registered.
+	check(ledger.request_count() == 2, "IDs 4 and 5: %d" % ledger.request_count())
+	return true
+
 ## An event with GDBLE's ble_event shape.
 func _event(id: int, operation: StringName, phase: StringName, terminal: bool) -> Dictionary:
 	return {

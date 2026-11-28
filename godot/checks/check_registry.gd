@@ -24,6 +24,13 @@ const TABLE: Array = [
 	["T14", "res://checks/t/t14_mtu_notification.gd"],
 	["T15", "res://checks/t/t15_error_paths.gd"],
 	["T16", "res://checks/t/t16_ambiguous.gd"],
+	["T17", "res://checks/t/t17_peripheral_disconnect.gd"],
+	["T18", "res://checks/t/t18_local_disconnect.gd"],
+	["T19", "res://checks/t/t19_connection_failure.gd"],
+	["T20", "res://checks/t/t20_operation_ids.gd"],
+	["T21", "res://checks/t/t21_soak.gd"],
+	["T22", "res://checks/t/t22_multi_device.gd"],
+	["T23", "res://checks/t/t23_adv_change.gd"],
 ]
 
 ## A new instance of every check in TABLE, in table order.

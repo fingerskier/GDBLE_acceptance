@@ -339,8 +339,8 @@ func test_call_timeouts_exceed_gdble_deadline() -> bool:
 	var defaults := {}
 	for method in client_script.get_script_method_list():
 		defaults[String(method.name)] = method.default_args
-	for method_name in ["initialize", "stop_scan", "connect_device", "reconnect_device", "discover", "read", "write",
-			"subscribe", "unsubscribe", "disconnect_device", "await_request"]:
+	for method_name in ["initialize", "stop_scan", "connect_device", "reconnect_device", "discover", "read", "start_read",
+			"write", "subscribe", "unsubscribe", "disconnect_device", "await_request"]:
 		var values: Array = defaults.get(method_name, [])
 		check(not values.is_empty() and values[-1] == BleClient.CALL_TIMEOUT_S,
 			"%s() waits CALL_TIMEOUT_S by default; its default arguments are %s" % [method_name, values])
@@ -438,6 +438,73 @@ func test_active_subscriptions_follow_the_link() -> bool:
 	check(not device.is_connected() and client.active_subscriptions().is_empty(),
 		"a remote disconnect ends it too: %s" % [client.active_subscriptions()])
 	check(client.ledger.violations().is_empty(), "ledger: %s" % [client.ledger.violations()])
+	await _finish()
+	return true
+
+## M4-1, for T17: start_read() submits a read and opens its wait before it returns, so reads made
+## back to back are in flight together, and result_of() gives each its own result, in any order,
+## even one whose terminal event came before anyone asked. A read GDBLE refuses at once keeps its
+## own error (INVALID_UUID), not a harness timeout. A result is taken once, and a frozen client
+## starts nothing.
+func test_start_read_keeps_reads_in_flight_together() -> bool:
+	_start()
+	var device = await _connect()
+	var static_read := _uuids("rw/static_read")
+	var counter := _uuids("rw/counter_read")
+	var ids: Array[int] = [
+		client.start_read(device, static_read[0], static_read[1]),
+		client.start_read(device, counter[0], counter[1]),
+		client.start_read(device, static_read[0], "not-a-uuid", 5.0),
+		client.start_read(device, counter[0], counter[1]),
+	]
+	check(ids.all(func(id: int) -> bool: return id > 0), "each read has its request ID: %s" % [ids])
+	await clock.sleep(2.0) # Every terminal event arrives before anyone waits for one.
+	var last: Dictionary = await client.result_of(ids[3])
+	var refused: Dictionary = await client.result_of(ids[2])
+	var first: Dictionary = await client.result_of(ids[0])
+	var second: Dictionary = await client.result_of(ids[1])
+	check(first.ok and first.id == ids[0] and first.value == ProfileGen.CHARS["rw/static_read"].value, "the first read: %s" % [first])
+	check(second.ok and last.ok and last.value.decode_u32(0) == second.value.decode_u32(0) + 1,
+		"the two counter reads each have their own value, in order: %s, %s" % [second.value, last.value])
+	check(not refused.ok and refused.id == ids[2] and refused.error.code == "INVALID_UUID", "the refused read keeps its code: %s" % [refused.error])
+	Engine.print_error_messages = false # result_of()'s refusal is expected here.
+	var again: Dictionary = await client.result_of(ids[0])
+	Engine.print_error_messages = true
+	check(not again.ok and again.error.code == "INVALID_ARGUMENT", "a result is taken once: %s" % [again.error])
+	check(client.ledger.violations().is_empty(), "ledger: %s" % [client.ledger.violations()])
+	client.freeze()
+	var requests_before: int = device._ids._last
+	check(client.start_read(device, static_read[0], static_read[1]) == 0 and device._ids._last == requests_before,
+		"a frozen client starts nothing")
+	await _finish()
+	return true
+
+## T22: collect_each() collects several routes over one window, each route's samples in its own
+## list, in the routes' order.
+func test_collect_each_shares_one_window() -> bool:
+	_start()
+	var device = await _connect()
+	var stream := _uuids("gdble_extras/stream")
+	var notify := _uuids("notify/notify")
+	for pair in [stream, notify]:
+		check((await client.subscribe(device, pair[0], pair[1])).ok, "subscribe %s" % [pair])
+	var opcodes: Dictionary = ProfileGen.OPCODES
+	await _command("control/control_point", PackedByteArray([opcodes.btleplug.start_notifications]))
+	await _command("gdble_extras/gdble_control", PackedByteArray([opcodes.gdble.stream_start, 50, 0, 20]))
+	var started := clock.now_ms()
+	var each: Array = await client.collect_each([[ADDRESS, stream[0], stream[1]], [ADDRESS, notify[0], notify[1]]], 3.0)
+	var ended := clock.now_ms()
+	check(each.size() == 2, "one list per route: %d" % each.size())
+	if each.size() == 2:
+		check(each[0].size() >= 40 and each[0].all(func(sample: Dictionary) -> bool: return sample.data.size() == 20),
+			"the stream's samples, in the first: %d" % each[0].size())
+		check(each[1].size() >= 2 and each[1].all(func(sample: Dictionary) -> bool: return sample.data.size() == 1),
+			"notify/notify's counter bytes, in the second: %d" % each[1].size())
+		var times: Array = each[0].map(func(sample: Dictionary) -> int: return sample.t_ms)
+		times.append_array(each[1].map(func(sample: Dictionary) -> int: return sample.t_ms))
+		check(times.all(func(t_ms: int) -> bool: return t_ms >= started and t_ms <= ended), "all of them inside the one window")
+	await _command("control/control_point", PackedByteArray([opcodes.btleplug.stop_notifications]))
+	await _command("gdble_extras/gdble_control", PackedByteArray([opcodes.gdble.stream_stop]))
 	await _finish()
 	return true
 
