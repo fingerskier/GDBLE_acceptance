@@ -260,7 +260,7 @@ Automated checks run against `btleplug-test`. Service and characteristic sets ar
   - `adapter_initialized`: T01
   - `device_discovered`, `scan_started`, `scan_stopped`: T02
   - `device_updated`: T02, T23
-  - `error_occurred`: T03, T15
+  - `error_occurred`: T03
   - `device_connecting`, `device_connected`: T04
   - `device_disconnected`: T17, T18
   - `ble_event`: T20
