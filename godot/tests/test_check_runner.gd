@@ -734,6 +734,24 @@ func test_no_adapter_ci_suite_vs_full_run() -> bool:
 	await _finish()
 	return true
 
+## FW-14 (Codex CX13 = M3-1): a selection that names no check, such as `--checks=,` (a CI
+## `--checks=$VAR` with an empty variable list), exits 1 before the runner starts: nothing is
+## discovered or written. It is no bad command line, so parse() lets it through.
+func test_empty_selection_fails_before_the_run() -> bool:
+	_start("empty_selection")
+	var registry := [ScriptedCheck.new("T00"), ScriptedCheck.new("T05", ["peripheral"])]
+	for spec in [",", " , ", ",,"]:
+		var out := "%s/empty_selection.jsonl" % RESULTS_DIR
+		var said := []
+		var opts := _cli(["--checks=" + spec, "--out=" + out], registry, said)
+		check(opts.error == "", "--checks=%s parses: %s" % [spec, opts])
+		var code: int = await CheckCli.execute(opts, host)
+		check(code == 1, "--checks=%s exits 1: %d\n%s" % [spec, code, "\n".join(said)])
+		check(said.any(func(line: String) -> bool: return line.contains("selects no check")), "--checks=%s says why: %s" % [spec, said])
+		check(managers.is_empty() and not FileAccess.file_exists(out), "--checks=%s made no manager and wrote no results" % spec)
+	await _finish()
+	return true
+
 ## R-P3-14: until T00 is registered, --suite=ci fails clearly.
 func test_ci_suite_needs_t00() -> bool:
 	_start("needs_t00")

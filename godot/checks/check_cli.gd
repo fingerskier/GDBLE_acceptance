@@ -8,8 +8,8 @@ extends RefCounted
 ## --suite the app opens its UI, and other arguments are left alone.
 ##
 ## The process exits 0 only when every check that ran met the pass bar (CheckRunner.exit_code(),
-## R-P3-15), and 1 otherwise: a check below the bar, an unregistered check, a bad command line, or
-## results that couldn't be written. --suite=ci runs T00, then the C02 rule: initialize() succeeds,
+## R-P3-15), and 1 otherwise: a check below the bar, an unregistered check, a selection that names
+## no check (--checks=, for one), a bad command line, or results that couldn't be written. --suite=ci runs T00, then the C02 rule: initialize() succeeds,
 ## or fails cleanly with one of CI_INITIALIZE_CODES (spec 7.5, C02). Both must hold for exit 0.
 ##
 ## Results go to --out, or to ResultsWriter.default_path() for --label (by default <os>-<arch>).
@@ -101,6 +101,10 @@ static func execute(opts: Dictionary, host: Node) -> int:
 			_say(opts, "checks: %s not registered" % ", ".join(gaps), true)
 			return 1
 		selected = CheckRegistry.select(opts.checks, registry)
+		if selected.is_empty():
+			# A spec of only commas and spaces has no terms, so none is missing and none is picked.
+			_say(opts, "checks: --checks=%s selects no check\n%s" % [opts.checks, USAGE], true)
+			return 1
 	var ctx := CheckContext.new()
 	ctx.clock = opts.clock if opts.has("clock") else VirtualClock.new()
 	ctx.manager_factory = opts.manager_factory if opts.has("manager_factory") else _native_manager_factory()

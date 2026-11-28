@@ -156,11 +156,16 @@ func run_checks(selected: Array) -> Dictionary:
 	_set_busy(false)
 	_show_status()
 	var code := CheckRunner.exit_code(summary, PackedStringArray(known_failing.keys()))
+	# Results that couldn't be written fail the run, as CheckCli's exit code does: the evidence is gone.
+	var unwritten := ""
+	if writer.failed > 0:
+		code = 1
+		unwritten = " %d results lines were not written: %s" % [writer.failed, writer.last_error]
 	if _stopped:
-		verdict_line.text = "Stopped. Results so far are in %s" % writer.path.get_file()
+		verdict_line.text = "Stopped. Results so far are in %s.%s" % [writer.path.get_file(), unwritten]
 		activity_line.text = "Stopped."
 	else:
-		verdict_line.text = "Verdict: %s (exit code %d). Results: %s" % ["PASS" if code == 0 else "FAIL", code, writer.path.get_file()]
+		verdict_line.text = "Verdict: %s (exit code %d). Results: %s.%s" % ["PASS" if code == 0 else "FAIL", code, writer.path.get_file(), unwritten]
 		activity_line.text = "Finished."
 	run_finished.emit(summary, code)
 	return summary

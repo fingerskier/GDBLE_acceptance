@@ -106,6 +106,29 @@ func test_run_all_records_rows_results_and_verdict() -> bool:
 	await _finish()
 	return true
 
+## FW-13 (Codex CX11 = M7-3): results that couldn't be written fail the run, as CheckCli exits 1
+## for them, and the verdict says why. Here the results file's folder is a file, so nothing opens.
+func test_unwritten_results_fail_the_verdict() -> bool:
+	_start([FakeCheck.new("A1")])
+	var blocker := FOLDER + "/blocker"
+	var file := FileAccess.open(blocker, FileAccess.WRITE)
+	file.store_string("not a folder")
+	file.close()
+	mode.results_path = blocker + "/run.jsonl"
+	var codes := []
+	mode.run_finished.connect(func(_summary: Dictionary, code: int) -> void: codes.append(code))
+	mode.repeat_box.value = 2
+	Engine.print_error_messages = false # ResultsWriter reports each unopened file; expected here.
+	var summary: Dictionary = await mode.run_all()
+	Engine.print_error_messages = true
+	check(summary.get("A1", {}).get("passes") == 2, "the check itself passed twice: %s" % [summary])
+	check(mode.verdict_line.text.begins_with("Verdict: FAIL (exit code 1)") and mode.verdict_line.text.contains("2 results lines were not written: cannot open"),
+		"the verdict fails and names the write error: %s" % mode.verdict_line.text)
+	check(codes == [1], "run_finished reports exit code 1: %s" % [codes])
+	DirAccess.remove_absolute(blocker)
+	await _finish()
+	return true
+
 func test_known_failing_is_left_out_of_the_verdict_and_marked() -> bool:
 	_start([FakeCheck.new("A1"), FakeCheck.new("B1", "READ_FAILED")])
 	mode.known_failing = {"B1": "https://example.invalid/issue/1"}
