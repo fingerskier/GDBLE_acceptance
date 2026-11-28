@@ -70,6 +70,39 @@ func test_request_count_counts_registered_ids() -> bool:
 	check(ledger.request_count() == 2, "IDs 4 and 5: %d" % ledger.request_count())
 	return true
 
+## R3: a Checks tab session's client outlives a run, so its ledger starts each run afresh
+## (begin_run()). What it recorded before, a late terminal event of an earlier request included,
+## stays out of violations() and request_count(); the reconnect counts go on.
+func test_begin_run_leaves_earlier_runs_out() -> bool:
+	var ledger := EventLedger.new()
+	ledger.register(7, &"read", SOURCE)
+	ledger.record(_event(7, &"read", &"succeeded", true), SOURCE)
+	ledger.record(_event(7, &"read", &"succeeded", true), SOURCE)
+	ledger.register(8, &"write", SOURCE) # Its terminal event comes during the next run.
+	ledger.record(_event(9, &"connect", &"failed", true), SOURCE) # Never registered.
+	ledger.note_reconnect_without_sighting(SOURCE.trim_prefix("device "))
+	check(ledger.violations().size() == 3 and ledger.request_count() == 2,
+		"the first run has IDs 7, 8 and 9 against it: %s, %d requests" % [ledger.violations(), ledger.request_count()])
+	ledger.begin_run()
+	check(ledger.violations().is_empty() and ledger.request_count() == 0,
+		"the next run starts clean: %s, %d requests" % [ledger.violations(), ledger.request_count()])
+	ledger.record(_event(8, &"write", &"succeeded", true), SOURCE)
+	ledger.record(_event(7, &"read", &"succeeded", true), SOURCE)
+	check(ledger.violations().is_empty(), "late terminal events of the first run's requests stay with it: %s" % [ledger.violations()])
+	ledger.register(10, &"read", SOURCE)
+	ledger.record(_event(10, &"read", &"succeeded", true), SOURCE)
+	ledger.record(_event(10, &"read", &"succeeded", true), SOURCE)
+	ledger.register(11, &"write", SOURCE)
+	ledger.record(_event(12, &"connect", &"failed", true), SOURCE) # Never registered.
+	check(ledger.violations() == PackedStringArray(["id 10 (read, %s): 2 terminal events" % SOURCE,
+		"id 11 (write, %s): 0 terminal events" % SOURCE,
+		"id 12 (connect, %s): 1 terminal events, but no request returned that ID" % SOURCE]),
+		"the run's own violations are named: %s" % [ledger.violations()])
+	check(ledger.violations(true).size() == 2, "and an abandoned client's exemption still applies: %s" % [ledger.violations(true)])
+	check(ledger.request_count() == 2, "IDs 10 and 11: %d" % ledger.request_count())
+	check(ledger.reconnects_without_sighting == 1, "the reconnect count goes on: %d" % ledger.reconnects_without_sighting)
+	return true
+
 ## An event with GDBLE's ble_event shape.
 func _event(id: int, operation: StringName, phase: StringName, terminal: bool) -> Dictionary:
 	return {

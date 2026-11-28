@@ -68,12 +68,14 @@ var name := ProfileGen.NAME
 var name2 := ProfileGen.SECOND_NAME
 ## The node that the managers and clients this context makes are added to. It must be in the tree.
 var host: Node
-## The ledgers of clients freed in good order (free_client(), fresh_client()), oldest first, for a
-## check of the whole run (T20) to read beside client.ledger.
+## The ledgers of clients freed in good order (free_client(), fresh_client()) during the run in
+## progress, oldest first, for a check of the whole run (T20) to read beside client.ledger.
+## begin_run() empties it.
 var retired_ledgers: Array = []
-## The ledgers of clients the runner abandoned (abandon_client(): a timeout or Stop), oldest first.
-## Their requests in flight never get a terminal event, by design, but what they did get is still
-## evidence: T20 audits them for IDs with more than one terminal event (R-P3-50).
+## The ledgers of clients the runner abandoned (abandon_client(): a timeout or Stop) during the run
+## in progress, oldest first. Their requests in flight never get a terminal event, by design, but
+## what they did get is still evidence: T20 audits them for IDs with more than one terminal event
+## (R-P3-50). begin_run() empties it.
 var abandoned_ledgers: Array = []
 
 ## A step context's session; null for the session itself.
@@ -125,6 +127,17 @@ func retire() -> void:
 
 func is_stale() -> bool:
 	return _stale
+
+## Starts a run's audit, so T20 judges only the requests of the run that begins (R3): the Checks
+## tab's session context, and its client, outlive their runs. It lets go of the ledgers of the
+## clients earlier runs freed or abandoned, and starts the session client's ledger on its next run
+## (EventLedger.begin_run()). CheckRunner.run() calls it on the session first; the CLI's context is
+## new for its one run, so there it changes nothing.
+func begin_run() -> void:
+	retired_ledgers = []
+	abandoned_ledgers = []
+	if is_instance_valid(client):
+		client.ledger.begin_run()
 
 ## Freezes this session's client for good (BleClient.freeze()): none of its calls returns, and none
 ## submits anything more. Then frees it, keeping its ledger in abandoned_ledgers (R-P3-50). The

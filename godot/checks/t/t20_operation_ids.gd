@@ -12,7 +12,10 @@ extends "res://checks/acceptance_check.gd"
 ## k terminal events`. detail.clients and detail.requests say how much was audited, and
 ## detail.abandoned how many of the clients were abandoned ones, when any were.
 ## The runner runs T20 after every other selected check, whatever the id order
-## (CheckRunner.LAST), and gives it no preparation, so it sees the run as the others left it.
+## (CheckRunner.LAST), and gives it no preparation, so it sees the run as the others left it. It
+## sees that run alone: the runner starts each run's audit afresh (CheckContext.begin_run()), so in
+## the Checks tab, whose session outlives its runs, an earlier run's clients and requests are left
+## out (R3).
 
 const CheckFindings = preload("res://checks/check_findings.gd")
 

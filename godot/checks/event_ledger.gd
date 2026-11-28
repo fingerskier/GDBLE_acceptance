@@ -9,6 +9,10 @@ extends RefCounted
 ## `source` says where a request was submitted or an event consumed (the Manager or a device);
 ## it labels the lines and plays no part in matching. The ledger only counts, so register() and
 ## record() may come in either order.
+##
+## A client can outlive a run (the Checks tab's session does), so the ledger keeps runs apart:
+## begin_run() starts the next, and request_count() and violations() judge only the run in
+## progress (R3).
 
 ## The reconnects BleClient.reconnect_device() made without a reported sighting (R-P3-30), in all
 ## and per normalized address, so T22's two units can be told apart (FW-8). They are kept here,
@@ -22,8 +26,17 @@ func note_reconnect_without_sighting(address: String) -> void:
 	reconnects_without_sighting += 1
 	reconnects_by_address[address] = reconnects_by_address.get(address, 0) + 1
 
-## Per ID: {operation, source, registered, terminals}.
+## Per ID: {operation, source, registered, terminals, run}.
 var _entries := {}
+## The run in progress, which begin_run() advances; each entry keeps the run it began in.
+var _run := 0
+
+## Starts the ledger's next run (R3). The requests and events recorded so far belong to earlier
+## runs: request_count() and violations() leave them out from now on, with any terminal event of
+## theirs that comes later. The reconnect counts go on; the runner reads each run's share of them
+## as a difference.
+func begin_run() -> void:
+	_run += 1
 
 ## Notes that a request returned `id`. Non-positive IDs aren't requests and are ignored.
 func register(id: int, operation: StringName, source: String) -> void:
@@ -42,21 +55,27 @@ func record(event: Dictionary, source: String) -> void:
 		return
 	_entry(id, event.get("operation", &""), source).terminals += 1
 
-## How many request IDs were registered.
+## How many request IDs the run in progress registered.
 func request_count() -> int:
-	return _entries.values().filter(func(entry: Dictionary) -> bool: return entry.registered).size()
+	var count := 0
+	for entry: Dictionary in _entries.values():
+		if entry.registered and entry.run == _run:
+			count += 1
+	return count
 
 ## One line per registered ID whose terminal count isn't one, and per terminal event of an ID
-## that was never registered, in ID order. With `exempt_unfinished`, a registered ID that got no
-## terminal event is no violation: a client the runner abandoned (a timeout or Stop) leaves the
-## requests it had in flight so by design (R-P3-17), while more than one terminal event, or one
-## nobody asked for, is still evidence against GDBLE (R-P3-50).
+## that was never registered, in ID order, for the run in progress. With `exempt_unfinished`, a
+## registered ID that got no terminal event is no violation: a client the runner abandoned (a
+## timeout or Stop) leaves the requests it had in flight so by design (R-P3-17), while more than
+## one terminal event, or one nobody asked for, is still evidence against GDBLE (R-P3-50).
 func violations(exempt_unfinished := false) -> PackedStringArray:
 	var lines := PackedStringArray()
 	var ids := _entries.keys()
 	ids.sort()
 	for id in ids:
 		var entry: Dictionary = _entries[id]
+		if entry.run != _run:
+			continue
 		var line := "id %d (%s, %s): %d terminal events" % [id, entry.operation, entry.source, entry.terminals]
 		if not entry.registered:
 			lines.append(line + ", but no request returned that ID")
@@ -66,5 +85,5 @@ func violations(exempt_unfinished := false) -> PackedStringArray:
 
 func _entry(id: int, operation: StringName, source: String) -> Dictionary:
 	if not _entries.has(id):
-		_entries[id] = {"operation": operation, "source": source, "registered": false, "terminals": 0}
+		_entries[id] = {"operation": operation, "source": source, "registered": false, "terminals": 0, "run": _run}
 	return _entries[id]

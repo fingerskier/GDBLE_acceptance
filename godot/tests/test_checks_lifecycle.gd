@@ -3,13 +3,15 @@ extends "res://tests/test_case.gd"
 ## (tests/check_rig.gd): a pass test per check; fail tests for T20 (a doubled terminal event, also
 ## one an abandoned client saw), T21 (failing connects), T22 (a misrouted counter read, stalled
 ## streams, a stream on the wrong device) and T23 (a peripheral that keeps its alternate
-## advertising set); T22 skipped without a second peripheral; T20 after later ids and with no
-## client left; the reconnect counts; and their registry rows. Every rig is freed at the end, and
+## advertising set); T22 skipped without a second peripheral; T20 after later ids, with no client
+## left, and judging only its own run of a session that runs again (R3); the reconnect counts; and
+## their registry rows. Every rig is freed at the end, and
 ## no FakeBle manager outlives a test or ever has company (R-P3-7). Each test's time scale keeps a
 ## long frame from deciding it (R-P3-27): the file also passes with run_tests.gd's
 ## --frame-delay-ms=25.
 
 const AcceptanceCheck = preload("res://checks/acceptance_check.gd")
+const BleClient = preload("res://checks/ble_client.gd")
 const CheckContext = preload("res://checks/check_context.gd")
 const CheckFindings = preload("res://checks/check_findings.gd")
 const CheckRegistry = preload("res://checks/check_registry.gd")
@@ -346,6 +348,47 @@ func test_t20_audits_retired_ledgers_without_a_client() -> bool:
 	await _finish()
 	return true
 
+## R3 (re-review): the Checks tab runs many times on one session context, and its client outlives a
+## run. T20 judges only the run it ends: the first run's reads get two terminal events each, so its
+## T20 fails; the second run's don't, so its T20 passes, though the session client's ledger still
+## holds the first run's reads.
+func test_t20_judges_only_its_own_run() -> bool:
+	rig = CheckRig.new("t20_per_run")
+	rig.faults["double_terminal"] = &"read"
+	var first: Dictionary = await rig.run([T18.new(), T20.new()], 1)
+	check(first.get("T20") == _entry(0, 1, 0, CheckResult.MISMATCH), "the first run's T20 failed: %s" % [first])
+	var session_client: BleClient = rig.ctx.client
+	rig.faults.erase("double_terminal")
+	var second: Dictionary = await rig.run([T18.new(), T20.new()], 1)
+	check(second.get("T20") == _entry(1, 1, 0, ""), "the second run's T20 passed: %s\n%s" % [second, _problems()])
+	check(session_client != null and rig.ctx.client == session_client, "both runs used the one session client")
+	var lines := _lines_of("T20")
+	check(lines.size() == 2 and lines[0].detail.session != lines[1].detail.session, "one T20 line per run: %s" % [lines])
+	var audit: Dictionary = lines.back().get("detail", {}) if not lines.is_empty() else {}
+	check(audit.get("clients", 0) == 1 and audit.get("requests", 0) > 0 and not audit.has("violations"),
+		"it audited the second run's requests of the session client, and found nothing: %s" % [audit])
+	await _finish()
+	return true
+
+## R3: nor does a later run's T20 audit the clients an earlier run abandoned or freed. The first run
+## abandons a client that saw a doubled terminal event, so its T20 fails. The second run's T02 frees
+## the replacement client and its own; its T20 audits those two alone, and passes.
+func test_t20_leaves_out_the_clients_of_earlier_runs() -> bool:
+	rig = CheckRig.new("t20_per_run_clients")
+	var abandoned := DoubledThenAbandoned.new(rig.faults)
+	var first: Dictionary = await rig.run([abandoned, T20.new()], 1)
+	check(first.get("T20") == _entry(0, 1, 0, CheckResult.MISMATCH), "the first run's T20 failed on the abandoned client: %s" % [first])
+	rig.faults.erase("delay_terminal")
+	rig.faults.erase("delay_terminal_ms")
+	var second: Dictionary = await rig.run([T02.new(), T20.new()], 1)
+	check(second.get("T20") == _entry(1, 1, 0, ""), "the second run's T20 passed: %s\n%s" % [second, _problems()])
+	var lines := _lines_of("T20")
+	var audit: Dictionary = lines.back().get("detail", {}) if lines.size() == 2 else {}
+	check(audit.get("clients", 0) == 2 and not audit.has("abandoned") and not audit.has("violations"),
+		"it audited the two clients the second run's T02 freed, and none of the first run's: %s" % [audit])
+	await _finish()
+	return true
+
 func test_t21_soaks_fifty_cycles() -> bool:
 	rig = CheckRig.new("t21", SOAK_TIME_SCALE)
 	var summary: Dictionary = await rig.run([T21.new()])
@@ -527,6 +570,10 @@ func _line_of(check_id: String) -> Dictionary:
 		if line.get("check") == check_id:
 			return line
 	return {}
+
+## Every results line of `check_id`, in the order written.
+func _lines_of(check_id: String) -> Array:
+	return rig.lines().filter(func(line: Dictionary) -> bool: return line.get("check") == check_id)
 
 ## The reconnects without a sighting that every ledger of the session counted.
 func _ledger_reconnects() -> int:

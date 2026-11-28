@@ -24,7 +24,8 @@ extends Node
 ## The repeat override replaces only the default repeat count (AcceptanceCheck.DEFAULT_REPEAT).
 ## Each run() is one invocation: its lines carry a detail.session of their own (the writer's
 ## new_session(), R-P3-47), so the pass bar is judged per invocation, as R-P3-15 sets it, in the
-## summaries of results files too.
+## summaries of results files too. T20 audits the invocation's own requests alone: run() starts
+## the session context's audit afresh (CheckContext.begin_run(), R3).
 ##
 ## Abandoned work (R-P3-17). Every step (discovery, a preparation, a repeat, a replacement) has a
 ## generation and a context of its own (CheckContext.for_step()). A timeout or cancel() retires that
@@ -90,6 +91,8 @@ func run(checks: Array, repeat_override: int, ctx: CheckContext, writer: Results
 	_running = true
 	_cancelled = false
 	_session = ctx
+	# T20 judges this run's requests alone (R3): the Checks tab's context outlives its runs.
+	ctx.begin_run()
 	_writer = writer
 	if _writer != null:
 		_writer.session = ResultsWriter.new_session()
