@@ -1,12 +1,13 @@
 extends "res://tests/test_case.gd"
 ## Checks T17–T23 (plan Task 6) against FakeBle, each run by CheckRunner as a session runs it
 ## (tests/check_rig.gd): a pass test per check; fail tests for T20 (a doubled terminal event, also
-## one an abandoned client saw), T21
-## (failing connects), T22 (a misrouted counter read, stalled streams, a stream on the wrong
-## device) and T23 (a peripheral that keeps its alternate advertising set); T22 skipped without a
-## second peripheral; T20 after later ids and with no client left; and their registry rows. Every rig is freed at the end, and no FakeBle manager outlives a test or ever has company
-## (R-P3-7). Each test's time scale keeps a long frame from deciding it (R-P3-27): the file also
-## passes with run_tests.gd's --frame-delay-ms=25.
+## one an abandoned client saw), T21 (failing connects), T22 (a misrouted counter read, stalled
+## streams, a stream on the wrong device) and T23 (a peripheral that keeps its alternate
+## advertising set); T22 skipped without a second peripheral; T20 after later ids and with no
+## client left; the reconnect counts; and their registry rows. Every rig is freed at the end, and
+## no FakeBle manager outlives a test or ever has company (R-P3-7). Each test's time scale keeps a
+## long frame from deciding it (R-P3-27): the file also passes with run_tests.gd's
+## --frame-delay-ms=25.
 
 const AcceptanceCheck = preload("res://checks/acceptance_check.gd")
 const CheckContext = preload("res://checks/check_context.gd")
