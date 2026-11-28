@@ -27,6 +27,19 @@ const T05 = preload("res://checks/t/t05_discover.gd")
 ## Repeats per check in the pass tests: a second repeat shows the first left the session fit.
 const REPEATS := 2
 
+
+## A FakeBle Manager whose adapter info is `reported`, as an addon that reports the host adapter's
+## address would; GDBLE ecae959 reports null (src/backend.rs:299).
+class AddressedManager extends FakeBle.Manager:
+	var reported := {}
+
+	func _init(virtual_clock: VirtualClock = null, nearby: Array = []) -> void:
+		super(virtual_clock, nearby)
+
+	func _adapter() -> Dictionary:
+		return reported.duplicate()
+
+
 var rig: CheckRig
 
 ## The registry starts with T00–T05, in order; later tasks append the checks after them.
@@ -220,10 +233,45 @@ func test_t01_initializes_once_and_refuses_a_second() -> bool:
 	check(rig.managers.all(func(made) -> bool: return not is_instance_valid(made)), "each repeat freed its manager")
 	check(FakeBle.Manager._debug_mode == debug_before, "the process-wide debug flag ends as it began")
 	var lines := rig.lines()
+	var summary_of_fake := {"name": FakeBle.ADAPTER_NAME, "address_present": true, "address_null": true}
 	if not lines.is_empty():
-		check(lines[0].detail.get("adapter_info", {}).has("name") and lines[0].detail.get("adapter_info", {}).has("address"),
-			"it records get_adapter_info(): %s" % [lines[0].detail])
+		check(lines[0].detail.get("adapter_info") == summary_of_fake and lines[0].detail.get("adapter") == summary_of_fake,
+			"it records each adapter info's name, and that its address key is there and null: %s" % [lines[0].detail])
 	await _finish()
+	return true
+
+## FW-5 (R-P3-26 as corrected by R-P3-46): an addon that reports the host adapter's address (GDBLE
+## ecae959 never does) never gets it into a results line: not into detail.adapter or
+## detail.adapter_info, nor into a problem when another key is missing. Presence stays the pass
+## condition, so the address's form doesn't matter.
+func test_t01_never_records_the_adapter_address() -> bool:
+	var address := "11:22:33:44:55:66"
+	var cases := {
+		"named": {"reported": {"name": "hci0", "address": address}, "passes": 1, "name": "hci0"},
+		"nameless": {"reported": {"address": address}, "passes": 0, "name": null},
+	}
+	for label in cases:
+		rig = CheckRig.new("t01_%s" % label)
+		# The factory takes the rig's parts, not the rig: the rig holds the factory, so a factory
+		# that held the rig would keep both alive until exit.
+		var clock := rig.clock
+		var peripherals := rig.peripherals
+		var faults := rig.faults
+		var reported: Dictionary = cases[label].reported
+		rig.ctx.manager_factory = func() -> Node:
+			var made := AddressedManager.new(clock, peripherals)
+			made.faults = faults
+			made.reported = reported
+			return made
+		var summary: Dictionary = await rig.run([T01.new()], 1)
+		check(summary.get("T01", {}).get("passes") == cases[label].passes, "%s: T01 %s: %s" % [label,
+			"passed" if cases[label].passes == 1 else "failed on the missing name", summary])
+		var text := FileAccess.get_file_as_string(rig.writer.path) if FileAccess.file_exists(rig.writer.path) else ""
+		check(not text.is_empty() and not text.to_lower().contains(address.to_lower()), "%s: the address is nowhere in the line: %s" % [label, text])
+		var shown := {"name": cases[label].name, "address_present": true, "address_null": false}
+		var detail: Dictionary = rig.lines()[0].detail if not rig.lines().is_empty() else {}
+		check(detail.get("adapter") == shown and detail.get("adapter_info") == shown, "%s: only the name and the key's presence: %s" % [label, detail])
+		await _finish()
 	return true
 
 ## T02: each repeat discovers the peripheral afresh on a fresh manager, then stops and times a scan.
