@@ -43,12 +43,27 @@ class CollectorTests(unittest.TestCase):
     def test_post_writes_file(self):
         body = result_line("T05", 1) + "\n" + result_line("T05", 2, False) + "\n"
         status, payload = self.post(body)
-        self.assertEqual((201, {"lines": 2}), (status, payload))
+        self.assertEqual((201, {"lines": 2, "added": 2}), (status, payload))
         files = self.written()
         self.assertEqual(1, len(files))
         self.assertEqual("macos-arm64", files[0].parent.name)
         self.assertRegex(files[0].name, r"^\d{4}-\d{2}-\d{2}-0123456\.jsonl$")
         self.assertEqual(body, files[0].read_text(encoding="utf-8"))
+
+    def test_resend_adds_only_new_lines(self):
+        """R-P3-40: sending a file again must not double-count it."""
+        first = result_line("T05", 1) + "\n" + result_line("T05", 2) + "\n"
+        self.assertEqual((201, {"lines": 2, "added": 2}), self.post(first))
+        extended = first + result_line("M01", 1) + "\n"
+        self.assertEqual((201, {"lines": 3, "added": 1}), self.post(extended))
+        self.assertEqual((201, {"lines": 3, "added": 0}), self.post(extended))
+        files = self.written()
+        self.assertEqual(1, len(files))
+        self.assertEqual(extended, files[0].read_text(encoding="utf-8"))
+
+    def test_duplicate_lines_within_one_post_are_added_once(self):
+        line = result_line("T05", 1)
+        self.assertEqual((201, {"lines": 2, "added": 1}), self.post(line + "\n" + line + "\n"))
 
     def test_repeated_posts_append_to_the_same_file(self):
         self.post(result_line("T05", 1))

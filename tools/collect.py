@@ -8,11 +8,13 @@ Phones can't write into the repo, so the app's Results screen POSTs a results fi
     POST /results   body: JSON Lines, header X-Platform-Label: <label>
         Every non-blank line must be a JSON object with `check`, `run` and `pass` keys, and the label
         must match ^[a-z0-9][a-z0-9._-]{0,63}$. All lines are appended to
-        <out>/<label>/<YYYY-MM-DD>-<commit7>.jsonl and the answer is 201 {"lines": n}.
+        <out>/<label>/<YYYY-MM-DD>-<commit7>.jsonl and the answer is 201 {"lines": n, "added": m}.
+        Re-sends are idempotent (R-P3-40): only lines whose exact text is not already in the file,
+        or earlier in the same POST, are appended; `lines` counts those received, `added` those written.
         Otherwise the answer is 400 and nothing is written.
         The date is the UTC date of the POST; commit7 is the first line's addon.source_commit[:7],
         or "unknown" when that is missing, null or not alphanumeric (it names a file).
-        Repeated POSTs append to the same file.
+        Repeated POSTs append to the same file, by the rule above.
     GET /           200 ok
 
 The collector has no authentication: run it on a trusted LAN only.
@@ -129,10 +131,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
             path = target_path(self.server.out_root, label, lines[0][1], datetime.datetime.now(datetime.timezone.utc).date())
             with self.server.write_lock:
                 path.parent.mkdir(parents=True, exist_ok=True)
+                known = set(path.read_text(encoding="utf-8").split("\n")) if path.exists() else set()
+                fresh = []
+                for text, _parsed in lines:
+                    if text not in known:
+                        known.add(text)
+                        fresh.append(text)
                 with path.open("a", encoding="utf-8", newline="\n") as handle:
-                    for text, _parsed in lines:
+                    for text in fresh:
                         handle.write(text + "\n")
-            self._reply_json(201, {"lines": len(lines)})
+            self._reply_json(201, {"lines": len(lines), "added": len(fresh)})
         except RejectedUpload as rejected:
             self._reply_json(rejected.status, {"error": rejected.reason})
 
