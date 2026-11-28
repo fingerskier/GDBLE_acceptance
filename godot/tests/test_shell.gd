@@ -14,6 +14,11 @@ const FakeManager = preload("res://tests/fakes/fake_manager.gd")
 const GdbleLoader = preload("res://checks/gdble_loader.gd")
 const ADDRESS := "AA:BB:CC:DD:EE:01"
 const ADDRESSES: Array[String] = [ADDRESS, "AA:BB:CC:DD:EE:02", "AA:BB:CC:DD:EE:03"]
+## Where a real Checks mode built here keeps its results and settings, never the user's own
+## user://results/ and user://settings.cfg (FW-9).
+const FOLDER := "user://test_shell"
+const CHECKS_RESULTS := FOLDER + "/run.jsonl"
+const CHECKS_SETTINGS := FOLDER + "/settings.cfg"
 
 ## Stands in for Checks and Results: owns a FakeManager, as the real Checks mode will own a
 ## BluetoothManager.
@@ -368,7 +373,10 @@ func test_switching_through_the_real_checks_mode_keeps_one_manager() -> bool:
 	var shell = Shell.instantiate()
 	shell.mode_factory = func(mode_name: StringName):
 		if mode_name == &"checks":
-			return ChecksMode.new(ble_factory, clock, [swapper])
+			var checks_mode := ChecksMode.new(ble_factory, clock, [swapper])
+			checks_mode.results_path = CHECKS_RESULTS
+			checks_mode.settings_path = CHECKS_SETTINGS
+			return checks_mode
 		return ExploreMode.new(FakeManager.new())
 	var samples := []
 	var on_frame := func(): samples.append(FakeManager.live_count + FakeBle.Manager.live_count)
@@ -379,6 +387,9 @@ func test_switching_through_the_real_checks_mode_keeps_one_manager() -> bool:
 	for offset in [0, 5]:
 		await shell.switch_to(&"checks")
 		check(shell.current is ChecksMode, "offset %d: the real Checks mode is current" % offset)
+		check(shell.current.results_path == CHECKS_RESULTS and shell.current.settings_path == CHECKS_SETTINGS,
+			"offset %d: it keeps its results and settings in the test's folder, not the user's (FW-9): %s, %s" % [
+			offset, shell.current.results_path, shell.current.settings_path])
 		swapper.started = false
 		shell.current.run_all()
 		for _frame in 600:
@@ -406,6 +417,11 @@ func test_switching_through_the_real_checks_mode_keeps_one_manager() -> bool:
 			break
 		await tree.process_frame
 	check(FakeManager.live_count == 0 and FakeBle.Manager.live_count == 0, "no manager outlived the shell")
+	for path in [CHECKS_RESULTS, CHECKS_SETTINGS]:
+		if FileAccess.file_exists(path):
+			DirAccess.remove_absolute(path)
+	if DirAccess.dir_exists_absolute(FOLDER):
+		DirAccess.remove_absolute(FOLDER)
 	return true
 
 func test_desktop_shell_leaves_the_window_alone() -> bool:
