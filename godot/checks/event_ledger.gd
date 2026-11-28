@@ -10,6 +10,11 @@ extends RefCounted
 ## it labels the lines and plays no part in matching. The ledger only counts, so register() and
 ## record() may come in either order.
 
+## The reconnects BleClient.reconnect_device() made without a reported sighting (R-P3-30). It is
+## kept here, beside the requests, so it survives the client's retirement in
+## CheckContext.retired_ledgers; the runner records each run's share in its results.
+var reconnects_without_sighting := 0
+
 ## Per ID: {operation, source, registered, terminals}.
 var _entries := {}
 

@@ -17,6 +17,7 @@ const CheckRig = preload("res://tests/check_rig.gd")
 const ProfileGen = preload("res://checks/profile_gen.gd")
 const FakeBle = preload("res://tests/fakes/fake_ble.gd")
 const T02 = preload("res://checks/t/t02_scan.gd")
+const T15 = preload("res://checks/t/t15_error_paths.gd")
 const T17 = preload("res://checks/t/t17_peripheral_disconnect.gd")
 const T18 = preload("res://checks/t/t18_local_disconnect.gd")
 const T19 = preload("res://checks/t/t19_connection_failure.gd")
@@ -78,7 +79,7 @@ func test_registry_lists_t17_to_t23() -> bool:
 		"T20": [["peripheral"], &"connected", 1, defaults.timeout_s, TITLES.T20],
 		"T21": [["peripheral"], &"disconnected", 1, T21.CYCLES * T21.CYCLE_ALLOWANCE_S, TITLES.T21],
 		"T22": [["peripheral", "second_peripheral"], &"disconnected", AcceptanceCheck.DEFAULT_REPEAT, defaults.timeout_s, TITLES.T22],
-		"T23": [["peripheral"], &"connected", AcceptanceCheck.DEFAULT_REPEAT, defaults.timeout_s, TITLES.T23],
+		"T23": [["peripheral"], &"connected", AcceptanceCheck.DEFAULT_REPEAT, 120.0, TITLES.T23],
 	}
 	for check_id in expected_fields:
 		check(fields.get(check_id) == expected_fields[check_id], "%s: requires, start state, repeats, timeout and title %s, not %s" % [
@@ -130,6 +131,36 @@ func test_t18_disconnects_both_ways() -> bool:
 	check(summary == {"T18": _entry(REPEATS, REPEATS, 0, "")}, "T18 passed every repeat: %s\n%s" % [summary, _problems()])
 	check(rig.ctx.device != null and rig.ctx.device.is_connected(), "T18 leaves the peripheral connected")
 	check(rig.ctx.client.ledger.violations().is_empty(), "every request got one terminal event: %s" % [rig.ctx.client.ledger.violations()])
+	for line in rig.lines():
+		check(not line.detail.has("reconnects_without_sighting"), "every sighting was reported, so no line counts a reconnect without one: %s" % [line.detail])
+	await _finish()
+	return true
+
+## R-P3-30. With faults.unreported_resighting the session's Manager reports the peripheral once, in
+## discovery, so every later reconnect goes without a sighting. T15 leaves the peripheral
+## disconnected, so T18's preparation reconnects once before T18 reconnects twice itself. T18's
+## result counts each of them, and T15's, which made none, carries no count.
+func test_reconnects_without_sighting_reach_results() -> bool:
+	rig = CheckRig.new("reconnects")
+	rig.faults["unreported_resighting"] = true
+	var connected_at := []
+	var makes: Callable = rig.ctx.manager_factory
+	var clock = rig.clock
+	rig.ctx.manager_factory = func() -> Node:
+		var made: Node = makes.call()
+		made.device_connected.connect(func(_address: String): connected_at.append(clock.now_ms()))
+		return made
+	var recorded_at := {}
+	rig.runner.progress.connect(func(check_id: String, _run: int, _result: CheckResult): recorded_at[check_id] = clock.now_ms())
+	var summary: Dictionary = await rig.run([T15.new(), T18.new()], 1)
+	check(summary == {"T15": _entry(1, 1, 0, ""), "T18": _entry(1, 1, 0, "")}, "T15 and T18 passed: %s\n%s" % [summary, _problems()])
+	var reconnects := connected_at.filter(func(t_ms: int) -> bool:
+		return t_ms > recorded_at.get("T15", INF) and t_ms <= recorded_at.get("T18", -INF)).size()
+	check(reconnects == 3, "T18's preparation reconnected once and T18 twice: %d connects" % reconnects)
+	check(int(_line_of("T18").get("detail", {}).get("reconnects_without_sighting", -1)) == reconnects,
+		"T18's result counts its reconnects without a sighting, preparation included: %s" % [_line_of("T18").get("detail")])
+	check(not _line_of("T15").get("detail", {}).has("reconnects_without_sighting"), "T15 made none, so its result has no count: %s"
+		% [_line_of("T15").get("detail")])
 	await _finish()
 	return true
 

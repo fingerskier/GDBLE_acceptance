@@ -7,17 +7,23 @@ extends "res://checks/acceptance_check.gd"
 ##   connects again only after a fresh sighting (R-P3-12), then discovers on the new link.
 ## - A cycle that fails part-way is disconnected before the next one, outside the count.
 ##
-## Budget: timeout_s = CYCLES × CYCLE_ALLOWANCE_S = 1000 s, under 20 minutes. A healthy cycle on
-## a real stack takes about 1–5 s:
+## Budget: timeout_s = CYCLES × CYCLE_ALLOWANCE_S = 1200 s, the 20 minute cap. A healthy cycle on
+## a real stack takes about 1–5 s when the scan reports the sighting:
 ## - the sighting, the scan's stop and the connect, about 0.3–1.2 s. The Pico W advertises every
 ##   30–60 ms from the moment a link drops (main.c's ADV_INTERVAL_MIN/MAX; ProfileGen has no
 ##   advertising interval);
 ## - discovery of the profile's seven services with their characteristics and descriptors, some
 ##   40–60 ATT round trips at a 15–50 ms connection interval, about 0.6–3 s;
 ## - a read and a disconnect, under 0.6 s.
-## CYCLE_ALLOWANCE_S is four times the slow end. It is an average, so the two cycles that may fail
-## can each take much longer (reconnect_device()'s 10 s scan window, a call's 35 s timeout) and the
-## run still fits.
+## When it doesn't (R-P3-30, predicted on CoreBluetooth, where every cycle's sighting would go
+## unreported), reconnect_device() waits out its 10 s scan window before it connects, so a cycle
+## takes about 11–15 s. Fifty cycles then take 50–250 s, or 550–750 s unreported. CYCLE_ALLOWANCE_S
+## is 4.8× a reported cycle's slow end but only 1.6× an unreported one's; three times would need
+## 37 minutes. It is an average: the two cycles that may fail can each take up to about 85 s (the
+## 10 s scan, a step that waits out its 35 s call timeout, then a cleanup disconnect that does too),
+## and an unreported run still fits, 48 × 15 s + 2 × 85 s = 890 s. With the peripheral gone, each
+## cycle waits 10 s plus GDBLE's 30 s connect deadline, so T21 ends with HARNESS_TIMEOUT: it fails
+## either way.
 
 const CheckAnalysis = preload("res://checks/analysis.gd")
 const CheckFindings = preload("res://checks/check_findings.gd")
@@ -25,7 +31,7 @@ const ProfileGen = preload("res://checks/profile_gen.gd")
 
 const CYCLES := 50
 const MIN_PASSED := 48
-const CYCLE_ALLOWANCE_S := 20.0
+const CYCLE_ALLOWANCE_S := 24.0
 
 func _init() -> void:
 	id = "T21"

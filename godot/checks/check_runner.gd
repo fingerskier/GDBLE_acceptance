@@ -203,6 +203,7 @@ func _run_check(check: AcceptanceCheck, repeat_override: int) -> void:
 	for run_number in range(1, maxi(repeats, 1) + 1):
 		if _cancelled:
 			return
+		var counted := _reconnect_counts()
 		if check.requires.has("peripheral") and not NO_RESET.has(check.id):
 			var prepared := await _in_step(_prepare.bind(check))
 			if _cancelled:
@@ -211,7 +212,8 @@ func _run_check(check: AcceptanceCheck, repeat_override: int) -> void:
 			if not preparation.get("ok", false):
 				var error: Dictionary = preparation.get("error", {})
 				var code: String = error.get("code", CheckResult.HARNESS_ERROR)
-				_record(check, run_number, CheckResult.fail(code, {"stage": "prepare", "error": error}), 0)
+				var unprepared := CheckResult.fail(code, {"stage": "prepare", "error": error})
+				_record(check, run_number, _with_reconnects(unprepared, counted), 0)
 				continue
 		var started := _session.clock.now_ms()
 		var outcome := await _in_step(Callable(check, &"run"), check.timeout_s)
@@ -219,10 +221,39 @@ func _run_check(check: AcceptanceCheck, repeat_override: int) -> void:
 			return
 		var elapsed := _session.clock.now_ms() - started
 		if outcome.timed_out:
-			_record(check, run_number, CheckResult.fail(CheckResult.HARNESS_TIMEOUT, {"timeout_s": check.timeout_s}), elapsed)
+			var timed_out := CheckResult.fail(CheckResult.HARNESS_TIMEOUT, {"timeout_s": check.timeout_s})
+			_record(check, run_number, _with_reconnects(timed_out, counted), elapsed)
 			await _in_step(_replace_manager)
 		else:
-			_record(check, run_number, _as_result(outcome.value), elapsed)
+			_record(check, run_number, _with_reconnects(_as_result(outcome.value), counted), elapsed)
+
+## Each client ledger the session can see now (the retired clients' and the session client's),
+## with its count of reconnects without a reported sighting (R-P3-30).
+func _reconnect_counts() -> Dictionary:
+	var ledgers: Array = _session.retired_ledgers.duplicate()
+	if is_instance_valid(_session.client):
+		ledgers.append(_session.client.ledger)
+	var counts := {}
+	for ledger in ledgers:
+		counts[ledger] = ledger.reconnects_without_sighting
+	return counts
+
+## `result`, with detail.reconnects_without_sighting when the repeat whose counts were `before`
+## (_reconnect_counts(), taken ahead of its preparation) made any: the run's and its preparation's,
+## summed over every client they used, the retired ones included. The ledger of a client abandoned
+## at a timeout still counts if `before` has it. Only clients the runner can see write to a ledger
+## (a frozen client's calls never return, R-P3-17), and the runner writes the result.
+func _with_reconnects(result: CheckResult, before: Dictionary) -> CheckResult:
+	var now := _reconnect_counts()
+	for ledger in before:
+		if not now.has(ledger):
+			now[ledger] = ledger.reconnects_without_sighting
+	var made := 0
+	for ledger in now:
+		made += now[ledger] - before.get(ledger, 0)
+	if made > 0:
+		result.detail["reconnects_without_sighting"] = made
+	return result
 
 ## {} when `check` can run, else {code, detail} of its skip.
 func _missing_requirement(check: AcceptanceCheck) -> Dictionary:

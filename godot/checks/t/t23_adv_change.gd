@@ -28,6 +28,10 @@ func _init() -> void:
 	title = "Advertising change"
 	requires = PackedStringArray(["peripheral"])
 	start_state = &"connected"
+	# A healthy run takes about 15 s, or about 55 s when every reconnect goes unreported (R-P3-30).
+	# A peripheral that vanishes after the alternate set showed costs two reconnects of up to 45 s
+	# each (the 10 s scan, then a connect's 35 s call timeout): about 106 s in all.
+	timeout_s = 120.0
 
 func run(ctx: CheckContext) -> CheckResult:
 	var found := CheckFindings.new()

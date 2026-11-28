@@ -28,6 +28,15 @@ extends RefCounted
 ## for its lifetime (Wire.merged_device_info), so a field one advertising set lacks keeps the value
 ## another set gave it.
 ##
+## One fault is a predicted behavior, not a mirrored rule: faults.unreported_resighting (R-P3-30).
+## On CoreBluetooth GDBLE is predicted never to report an unchanged rediscovery after a disconnect,
+## because its backend keeps the btleplug Peripheral that btleplug replaced (src/backend.rs:138-140,
+## :317; corebluetooth/internal.rs:815, adapter.rs:58-72) and device_progress drops an unchanged
+## DeviceInfo (src/core.rs:1167-1171). With the fault, a Manager reports none of a peripheral's
+## sightings after its first report, though each still makes the device connectable. It is stricter
+## than the prediction, which needs a disconnect in between: it also silences the updates before one.
+## Unverified on hardware (T9 will tell).
+##
 ## The Manager's _process replays, in order, every timed step due up to clock.now_ms(), so keep
 ## it in the tree, as GDBLE requires of a BluetoothManager.
 
@@ -134,6 +143,10 @@ class Manager extends Node:
 	## - accept_ambiguous: bool. A subscription sharing its characteristic UUID with an active one
 	##   in another service is accepted, instead of failing with AMBIGUOUS_CHARACTERISTIC.
 	## - connect_fail_every: int n. Every n-th connection attempt fails with CONNECTION_FAILED.
+	## - unreported_resighting: bool. Once this Manager has reported an address, its later sightings
+	##   bring no scan/progress event and no device_updated, but still make the device connectable
+	##   (R-P3-12). A new Manager reports as usual. An injected fault, the predicted CoreBluetooth
+	##   behavior of R-P3-30 (see the header), not a mirrored GDBLE rule.
 	## The double_terminal and drop_terminal faults apply to what the Manager emits: every
 	## accepted request's events, and its own rejections.
 	var faults: Dictionary = {}
@@ -417,6 +430,8 @@ class Manager extends Node:
 	## unchanged one nothing.
 	func _device_progress(advertised: Dictionary) -> void:
 		var key := Wire.normalized_address(advertised.address)
+		if _known.has(key) and faults.get("unreported_resighting", false):
+			return # The injected fault: reported once, never again on this Manager.
 		var info := Wire.merged_device_info(_known.get(key, {}), advertised)
 		var kind := &"discovered"
 		if _known.has(key):

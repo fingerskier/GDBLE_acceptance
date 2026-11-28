@@ -214,8 +214,28 @@ func connect_device(address: String, timeout_s := CALL_TIMEOUT_S) -> Dictionary:
 ## btleplug's CoreBluetooth backend forgets a peripheral when it disconnects and ignores a connect
 ## to it until a scan sees it again, so a plain connect_device() then ends with GDBLE's TIMEOUT.
 ## This scans until it sees `address` (scan_until's 10 s window), stops the scan, then returns
-## connect_device(address, timeout_s). With no sighting, ok is false and error.code is
-## PERIPHERAL_NOT_FOUND; a scan that fails reports GDBLE's own error.
+## connect_device(address, timeout_s). A scan that fails reports GDBLE's own error.
+##
+## When the scan reports no sighting (R-P3-30), this client's Manager may have seen the peripheral
+## anyway. On CoreBluetooth, after a disconnect, GDBLE is predicted not to report an unchanged
+## rediscovery on the same Manager:
+## - its backend keeps the btleplug Peripheral it cached (src/backend.rs:138-140, cleared only in
+##   initialize, :291), and a rediscovery's snapshot reads that object (:317);
+## - btleplug dropped that object at the disconnect (corebluetooth/internal.rs:815) and built a
+##   new one on rediscovery (corebluetooth/adapter.rs:58-72), so the snapshot is stale;
+## - device_progress drops a DeviceInfo equal to the known one (src/core.rs:1167-1171), and only
+##   initialize or teardown clears what is known (:1413), so this spans scans.
+## Yet btleplug re-adds the peripheral during the scan and connects by UUID, so a connect still
+## works. So with no sighting reported:
+## - for an address this client's Manager never reported, no connect is tried: PERIPHERAL_NOT_FOUND;
+## - otherwise exactly one connect_device(address, timeout_s) is made. Its success is returned and
+##   counted in ledger.reconnects_without_sighting, which the runner records in the run's results.
+##   Its failure gives PERIPHERAL_NOT_FOUND, with the connect's code and message in error.details
+##   (connect_code, connect_message).
+## Also predicted: GDBLE takes a device's notifications from that same cached object
+## (backend.rs:459-463), so after such a reconnect none may arrive. When results carry
+## reconnects_without_sighting, read T22 and the notification checks (T09–T11, T14) with that in
+## mind. All of this is unverified on hardware; T9 will confirm or refute it.
 func reconnect_device(address: String, timeout_s := CALL_TIMEOUT_S) -> Dictionary:
 	await _halt_if_frozen()
 	var target := _normalized(address)
@@ -223,10 +243,19 @@ func reconnect_device(address: String, timeout_s := CALL_TIMEOUT_S) -> Dictionar
 		return _normalized(str(info.get("address", ""))) == target)
 	if sighting.ok:
 		return await connect_device(address, timeout_s)
-	if sighting.error.code == HARNESS_TIMEOUT or sighting.error.code == PERIPHERAL_NOT_FOUND:
-		var detail := "no sighting of %s while scanning" % address
+	if sighting.error.code != HARNESS_TIMEOUT and sighting.error.code != PERIPHERAL_NOT_FOUND:
+		return sighting
+	var detail := "no sighting of %s while scanning" % address
+	if not _reported(target):
 		return _result(sighting.id, false, sighting.phase, null, _harness_error(PERIPHERAL_NOT_FOUND, detail), sighting.event)
-	return sighting
+	var attempt: Dictionary = await connect_device(address, timeout_s)
+	if attempt.ok:
+		ledger.reconnects_without_sighting += 1
+		return attempt
+	var code: String = attempt.error.code
+	var failed := _harness_error(PERIPHERAL_NOT_FOUND, "%s, and connecting without one failed with %s" % [detail, code],
+		{"connect_code": code, "connect_message": attempt.error.message})
+	return _result(attempt.id, false, attempt.phase, null, failed, attempt.event)
 
 func discover(device, timeout_s := CALL_TIMEOUT_S) -> Dictionary:
 	await _halt_if_frozen()
@@ -514,8 +543,16 @@ func _result(id: int, ok: bool, phase: StringName, value: Variant, error: Dictio
 func _no_error() -> Dictionary:
 	return {"code": "", "message": "", "retryable": false, "details": {}}
 
-func _harness_error(code: String, message: String) -> Dictionary:
-	return {"code": code, "message": message, "retryable": false, "details": {}}
+func _harness_error(code: String, message: String, details := {}) -> Dictionary:
+	return {"code": code, "message": message, "retryable": false, "details": details}
+
+## Whether this client's Manager has reported the device at normalized `address` in a scan: its
+## get_discovered_devices() lists it.
+func _reported(address: String) -> bool:
+	for info in manager.get_discovered_devices():
+		if info is Dictionary and _normalized(str(info.get("address", ""))) == address:
+			return true
+	return false
 
 ## The routing key of a GATT value: GDBLE's addresses and UUIDs are trimmed and lowercase.
 func _route(address: String, service_uuid: String, characteristic_uuid: String) -> String:

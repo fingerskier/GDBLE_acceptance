@@ -204,8 +204,10 @@ func test_reconnect_device_after_local_disconnect() -> bool:
 	return true
 
 ## gdble's go_silent drops the link and stops advertising. reconnect_device finds nothing while
-## the peripheral is silent. A plain connect times out even though the silence ends while it
-## waits, because nothing saw the peripheral since the drop. reconnect_device then connects.
+## the peripheral is silent: its scan sees nothing, and the one connect it then tries, as the
+## Manager knew the address (R-P3-30), times out. A plain connect times out too, even though the
+## silence ends while it waits, because nothing saw the peripheral since the drop. reconnect_device
+## then connects.
 ## The silence outlasts reconnect_device's 10 s scan window and the frames around it with room to
 ## spare, as a frame can last seconds of virtual time on a slow machine (R-P3-27): with 15 s, a
 ## run whose frames took 32 ms saw the silence end inside the window.
@@ -228,7 +230,8 @@ func test_reconnect_device_after_remote_disconnect() -> bool:
 		await tree.process_frame
 	check(not device.is_connected() and remote == ["remote"], "the peripheral dropped the link: %s" % [remote])
 	var silent: Dictionary = await client.reconnect_device(ADDRESS)
-	check(not silent.ok and silent.error.code == "PERIPHERAL_NOT_FOUND", "no sighting while silent: %s" % [silent.error])
+	check(not silent.ok and silent.error.code == "PERIPHERAL_NOT_FOUND" and silent.error.details.get("connect_code") == "TIMEOUT",
+		"no sighting while silent, and the connect it tried anyway timed out: %s" % [silent.error])
 	var unseen: Dictionary = await client.connect_device(ADDRESS)
 	check(not unseen.ok and unseen.error.code == "TIMEOUT", "a plain connect after the remote drop: %s" % [unseen.error])
 	var again: Dictionary = await client.reconnect_device(ADDRESS)
@@ -237,6 +240,62 @@ func test_reconnect_device_after_remote_disconnect() -> bool:
 	check((await client.discover(device)).ok, "discover")
 	var static_read := _uuids("rw/static_read")
 	check((await client.read(device, static_read[0], static_read[1])).ok, "a read after reconnecting")
+	check(client.ledger.violations().is_empty(), "ledger: %s" % [client.ledger.violations()])
+	await _finish()
+	return true
+
+## R-P3-30. With faults.unreported_resighting, a Manager that reported the peripheral reports none
+## of its later sightings, as GDBLE is predicted to on CoreBluetooth after a disconnect. Those
+## sightings still make the device connectable, so reconnect_device, whose scan sees nothing,
+## connects anyway: once, counted in the client's ledger. The new link works.
+func test_reconnect_without_reported_sighting_still_connects() -> bool:
+	_start()
+	var device = await _connect()
+	manager.faults["unreported_resighting"] = true
+	check((await client.disconnect_device(device)).ok, "disconnect_device")
+	var reported := []
+	manager.device_updated.connect(func(info: Dictionary): reported.append(info))
+	var again: Dictionary = await client.reconnect_device(ADDRESS)
+	check(again.ok and again.value == device and device.is_connected(), "reconnect_device connected: %s" % [again])
+	check(reported.is_empty(), "the Manager reported none of the sightings: %s" % [reported])
+	check(client.ledger.reconnects_without_sighting == 1, "the ledger counts one reconnect without a sighting: %s"
+		% [client.ledger.reconnects_without_sighting])
+	check((await client.discover(device)).ok, "discover")
+	var static_read := _uuids("rw/static_read")
+	var read: Dictionary = await client.read(device, static_read[0], static_read[1])
+	check(read.ok and read.value == ProfileGen.CHARS["rw/static_read"].value, "a read on the new link: %s" % [read])
+	check(client.ledger.violations().is_empty(), "ledger: %s" % [client.ledger.violations()])
+	await _finish()
+	return true
+
+## R-P3-30. When the peripheral is really gone, reconnect_device's one connect fails at GDBLE's
+## deadline, and it reports PERIPHERAL_NOT_FOUND with that connect's code and message in its
+## details; nothing is counted. For an address its Manager never reported, it submits no connect.
+func test_reconnect_to_an_absent_peripheral_is_not_found() -> bool:
+	_start()
+	var device = await _connect()
+	check((await client.disconnect_device(device)).ok, "disconnect_device")
+	manager.faults["absent"] = true
+	var started := clock.now_ms()
+	var gone: Dictionary = await client.reconnect_device(ADDRESS)
+	var details: Dictionary = gone.get("error", {}).get("details", {})
+	check(not gone.ok and gone.error.code == "PERIPHERAL_NOT_FOUND", "the absent peripheral is not found: %s" % [gone.get("error")])
+	check(details.get("connect_code") == "TIMEOUT" and details.get("connect_message") == "Operation timed out: connect",
+		"its details carry the connect's code and message: %s" % [details])
+	var deadline_ms := int(BleClient.GDBLE_DEADLINE_S * 1000.0)
+	check(clock.now_ms() - started >= 10000 + deadline_ms, "it scanned its 10 s, then waited out GDBLE's connect deadline: %d ms"
+		% (clock.now_ms() - started))
+	check(client.ledger.reconnects_without_sighting == 0, "nothing is counted: %s" % [client.ledger.reconnects_without_sighting])
+	check(not device.is_connected(), "the device stays disconnected")
+	var unknown := "AA:BB:CC:DD:EE:99"
+	var connects := []
+	manager.ble_event.connect(func(event: Dictionary):
+		if event.operation == &"connect":
+			connects.append(event))
+	var never: Dictionary = await client.reconnect_device(unknown)
+	check(not never.ok and never.error.code == "PERIPHERAL_NOT_FOUND" and never.error.details.is_empty(),
+		"an address the Manager never reported is not found: %s" % [never.get("error")])
+	check(connects.is_empty() and manager.get_device(unknown) == null, "and no connect was submitted for it: %s" % [connects])
 	check(client.ledger.violations().is_empty(), "ledger: %s" % [client.ledger.violations()])
 	await _finish()
 	return true
