@@ -206,14 +206,18 @@ func test_reconnect_device_after_local_disconnect() -> bool:
 ## gdble's go_silent drops the link and stops advertising. reconnect_device finds nothing while
 ## the peripheral is silent. A plain connect times out even though the silence ends while it
 ## waits, because nothing saw the peripheral since the drop. reconnect_device then connects.
+## The silence outlasts reconnect_device's 10 s scan window and the frames around it with room to
+## spare, as a frame can last seconds of virtual time on a slow machine (R-P3-27): with 15 s, a
+## run whose frames took 32 ms saw the silence end inside the window.
 func test_reconnect_device_after_remote_disconnect() -> bool:
+	const SILENCE_S := 25
 	_start()
 	var device = await _connect()
 	var remote := []
 	client.unsolicited.connect(func(event: Dictionary):
 		if event.operation == &"disconnect" and event.phase == &"received":
 			remote.append(event.data))
-	await _command("gdble_extras/gdble_control", PackedByteArray([ProfileGen.OPCODES.gdble.go_silent, 15, 0]))
+	await _command("gdble_extras/gdble_control", PackedByteArray([ProfileGen.OPCODES.gdble.go_silent, SILENCE_S, 0]))
 	var silenced := clock.now_ms()
 	# The device's state changes when the fake emits the drop, and the client hears of it when
 	# deferred calls run, later in that frame: wait for both, as a long frame can bring the drop
@@ -229,7 +233,7 @@ func test_reconnect_device_after_remote_disconnect() -> bool:
 	check(not unseen.ok and unseen.error.code == "TIMEOUT", "a plain connect after the remote drop: %s" % [unseen.error])
 	var again: Dictionary = await client.reconnect_device(ADDRESS)
 	check(again.ok and device.is_connected(), "reconnect_device once it advertises: %s" % [again])
-	check(clock.now_ms() - silenced >= 15000, "it connected only after the 15 s silence")
+	check(clock.now_ms() - silenced >= SILENCE_S * 1000, "it connected only after the %d s silence" % SILENCE_S)
 	check((await client.discover(device)).ok, "discover")
 	var static_read := _uuids("rw/static_read")
 	check((await client.read(device, static_read[0], static_read[1])).ok, "a read after reconnecting")

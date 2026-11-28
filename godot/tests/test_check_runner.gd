@@ -21,6 +21,9 @@ const TIME_SCALE := 50.0
 ## LateTerminalCheck's scale: a frame of 34 ms, a slow machine's, is then 340 virtual ms, as a
 ## frame of about 7 ms is at TIME_SCALE.
 const LATE_TERMINAL_TIME_SCALE := 10.0
+## The discovery window test's scale, for the same reason: it bounds a 15 s window to within a few
+## frames, and a 32 ms frame is 1.6 virtual s at TIME_SCALE but 320 ms here (R-P3-27).
+const DISCOVERY_TIME_SCALE := 10.0
 const RESULTS_DIR := "user://test_check_runner"
 const KEYS := ["check", "run", "pass", "skipped", "ms", "error_code", "detail", "addon", "godot", "os",
 	"arch", "device", "peripheral", "app_commit", "ts"]
@@ -635,7 +638,7 @@ func test_t20_runs_last() -> bool:
 	return true
 
 func test_peripheral_not_found_skips_and_fails() -> bool:
-	_start("not_found")
+	_start("not_found", DISCOVERY_TIME_SCALE)
 	faults["absent"] = true
 	var load_check := ScriptedCheck.new("T00")
 	var needs_it: Array = [ScriptedCheck.new("T05", ["peripheral"]), ScriptedCheck.new("T09", ["peripheral"]),
@@ -648,7 +651,7 @@ func test_peripheral_not_found_skips_and_fails() -> bool:
 	check(scan_starts.size() == 1, "discovery scanned once for the session: %s" % [scan_starts])
 	check(not first_result_ms.is_empty(), "the run recorded results")
 	if scan_starts.size() == 1 and not first_result_ms.is_empty():
-		# Every step lands on a frame, about 340 virtual ms here: scan_started is seen a frame after
+		# Every step lands on a frame, about 70 virtual ms here: scan_started is seen a frame after
 		# the window opens, the window closes on a frame, and the scan takes one to stop. Over 14 s
 		# shows the window is DISCOVERY_TIMEOUT_S, not scan_until's 10 s default.
 		var discovery_ms: int = first_result_ms[0] - scan_starts[0]
