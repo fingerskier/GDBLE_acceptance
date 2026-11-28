@@ -1,6 +1,7 @@
 import contextlib
 import io
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -108,6 +109,22 @@ def step_script(name: str) -> str:
     return textwrap.dedent("\n".join(body)) + "\n"
 
 
+def step_shell(name: str) -> str | None:
+    """The `shell:` the ci.yml step with this name runs under: its own, else its job's
+    `defaults: run: shell:`, else None (GitHub's default). The workflow sets no top-level default."""
+    lines = CI.read_text(encoding="utf-8").splitlines()
+    start = lines.index(f"      - name: {name}")
+    for line in lines[start + 1:]:
+        if line.startswith("      - ") or (line.strip() and len(line) - len(line.lstrip()) < 8):
+            break
+        if line.startswith("        shell: "):
+            return line.split(":", 1)[1].strip()
+    job = max(i for i in range(start) if re.fullmatch(r"  [A-Za-z0-9_-]+:", lines[i]))
+    steps = lines.index("    steps:", job)
+    defaults = [line for line in lines[job:steps] if line.startswith("        shell: ")]
+    return defaults[0].split(":", 1)[1].strip() if defaults else None
+
+
 class CiStepTests(unittest.TestCase):
     """Runs the godot-tests steps' own scripts from ci.yml, with a fake `godot` that prints a log."""
 
@@ -117,7 +134,7 @@ class CiStepTests(unittest.TestCase):
         self.tmp = Path(self._tmp.name)
         # Prints FAKE_GODOT_LOG and exits FAKE_GODOT_EXIT; a --checks=T00 run prints FAKE_T00_LOG and
         # exits FAKE_T00_EXIT instead. An --editor run with FAKE_GODOT_SCAN set writes the class
-        # cache, as the editor's first scan does.
+        # cache, as the editor's first scan does. (export_app() makes the exported app's stand-in.)
         fake = self.tmp / "bin" / "godot"
         fake.parent.mkdir()
         fake.write_text("""#!/bin/sh
@@ -140,10 +157,18 @@ exit "${FAKE_GODOT_EXIT:-0}"
             "FAKE_GODOT_LOG": str(self.tmp / "fake.log"),
             **extra,
         }
-        # GitHub runs `shell: bash` steps as `bash --noprofile --norc -eo pipefail {0}`.
+        # GitHub runs a `shell: bash` step (its own shell or its job's default) as
+        # `bash --noprofile --norc -eo pipefail {0}`, and a step with no shell as `bash -e {0}`,
+        # without pipefail, as its logs show.
+        shell = step_shell(name)
+        if shell == "bash":
+            command = ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c"]
+        elif shell is None:
+            command = ["bash", "-e", "-c"]
+        else:
+            self.fail(f"{name}: shell {shell} has no stand-in here")
         return subprocess.run(
-            ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step_script(name)],
-            cwd=cwd, env=env, capture_output=True, text=True, check=False,
+            [*command, step_script(name)], cwd=cwd, env=env, capture_output=True, text=True, check=False,
         )
 
     def checkout(self) -> Path:
@@ -154,6 +179,26 @@ exit "${FAKE_GODOT_EXIT:-0}"
         shutil.copy(REPO_ROOT / "godot" / "project.godot", repo / "godot" / "project.godot")
         (repo / "tools").symlink_to(REPO_ROOT / "tools", target_is_directory=True)
         return repo
+
+    def export_app(self, repo: Path) -> None:
+        """The exported macOS app's stand-in in `repo`: it prints FAKE_GODOT_LOG, writes
+        FAKE_APP_LINES (10 by default) T00 results lines to its --out file, and exits FAKE_GODOT_EXIT."""
+        app = repo / "build" / "macos" / "GDBLE Acceptance.app" / "Contents" / "MacOS" / "GDBLE Acceptance"
+        app.parent.mkdir(parents=True)
+        app.write_text("""#!/bin/sh
+for arg in "$@"; do
+  case "$arg" in --out=*) out="${arg#--out=}" ;; esac
+done
+: > "$out"
+i=0
+while [ "$i" -lt "${FAKE_APP_LINES:-10}" ]; do
+  echo '{"check": "T00", "run": 1, "pass": true}' >> "$out"
+  i=$((i + 1))
+done
+cat "$FAKE_GODOT_LOG"
+exit "${FAKE_GODOT_EXIT:-0}"
+""", encoding="utf-8")
+        app.chmod(0o755)
 
     def test_steps_get_the_engine_version(self):
         text = CI.read_text(encoding="utf-8")
@@ -217,6 +262,29 @@ exit "${FAKE_GODOT_EXIT:-0}"
                 self.assertEqual(expected, 0 if result.returncode == 0 else 1, result.stdout + result.stderr)
                 fell_back = "::warning::C02 (macos) load-only" in result.stdout
                 self.assertEqual(label.startswith(("a macOS privacy kill", "the T00 rerun")), fell_back, result.stdout)
+
+    def test_exported_t00_step(self):
+        """R2 (R-P3-43): the exported app itself must exit 0, which tee no longer hides; pass T00
+        10/10; print the CLI's last line, `checks: exit 0`; log no SCRIPT ERROR; and write ten T00
+        results lines."""
+        name = "Run the exported app's T00"
+        cases = [
+            ("a clean run", T00_OK, "0", "10", 0),
+            ("a non-zero exit", T00_OK, "1", "10", 1),
+            ("a crash after the pass line", T00_OK.replace("checks: exit 0\n", "handle_crash: Program crashed with signal 11\n"),
+             "139", "10", 1),
+            ("no `checks: exit 0` line", T00_OK.replace("checks: exit 0\n", ""), "0", "10", 1),
+            ("a SCRIPT ERROR", T00_OK + OTHER, "0", "10", 1),
+            ("T00 short of 10/10", T00_OK.replace("10/10", "9/10"), "0", "10", 1),
+            ("nine results lines", T00_OK, "0", "9", 1),
+        ]
+        for label, log, exit_code, lines, expected in cases:
+            with self.subTest(label):
+                repo = self.checkout()
+                self.export_app(repo)
+                result = self.run_step(name, log, "4.7.2", cwd=repo, FAKE_GODOT_EXIT=exit_code, FAKE_APP_LINES=lines)
+                self.assertEqual(expected, 0 if result.returncode == 0 else 1, result.stdout + result.stderr)
+        self.assertEqual("bash", step_shell(name), "the step runs under `shell: bash`, with pipefail, like the other Godot steps")
 
     def test_editor_load_step(self):
         """FW-10: the 4.2.2 headless editor load that parses the iOS export plugin. It exits 1 even

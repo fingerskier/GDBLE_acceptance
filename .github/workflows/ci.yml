@@ -333,11 +333,19 @@ jobs:
           log="$RUNNER_TEMP/export_macos_export.log"
           python3 tools/macos_export.py --godot "$(command -v godot)" --log "$log"
           python3 tools/check_script_errors.py "$log"
+      # R-P3-43 (R2): the app exits 0 (its own code, not tee's), passes T00 10/10, prints the CLI's
+      # last line and logs no SCRIPT ERROR (tools/tests/test_check_script_errors.py runs this script).
       - name: Run the exported app's T00
+        shell: bash
         run: |
           log="$RUNNER_TEMP/export_macos.log"
           out="$RUNNER_TEMP/export_macos_t00.jsonl"
+          set +e
           "build/macos/GDBLE Acceptance.app/Contents/MacOS/GDBLE Acceptance" --headless -- --checks=T00 --out="$out" 2>&1 | tee "$log"
+          code=${PIPESTATUS[0]}
+          set -e
+          test "$code" -eq 0
           grep -qF 'T00: 10/10 passed' "$log"
+          grep -qE $'^checks: exit 0\r?$' "$log"
           python3 tools/check_script_errors.py "$log"
           test "$(grep -c '"check": *"T00"' "$out")" -eq 10
