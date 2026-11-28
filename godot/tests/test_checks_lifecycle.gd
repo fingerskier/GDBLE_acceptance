@@ -1,6 +1,7 @@
 extends "res://tests/test_case.gd"
 ## Checks T17–T23 (plan Task 6) against FakeBle, each run by CheckRunner as a session runs it
-## (tests/check_rig.gd): a pass test per check; fail tests for T20 (a doubled terminal event), T21
+## (tests/check_rig.gd): a pass test per check; fail tests for T20 (a doubled terminal event, also
+## one an abandoned client saw), T21
 ## (failing connects), T22 (a misrouted counter read, stalled streams, a stream on the wrong
 ## device) and T23 (a peripheral that keeps its alternate advertising set); T22 skipped without a
 ## second peripheral; T20 after later ids and with no client left; and their registry rows. Every rig is freed at the end, and no FakeBle manager outlives a test or ever has company
@@ -43,6 +44,35 @@ const TITLES := {
 	"T17": "Peripheral disconnect", "T18": "Local disconnect", "T19": "Connection failure",
 	"T20": "Operation-ID contract", "T21": "Soak", "T22": "Multi-device", "T23": "Advertising change",
 }
+
+
+## Reads once while GDBLE doubles each read's terminal event, then starts a read whose terminal
+## event comes too late and sleeps past its own timeout: the runner abandons it with that read in
+## flight, and its client with it (R-P3-50).
+class DoubledThenAbandoned extends "res://checks/acceptance_check.gd":
+	var faults: Dictionary
+	## The IDs of the doubled read and of the one in flight at the abandonment.
+	var doubled_id := 0
+	var late_id := 0
+
+	func _init(shared_faults: Dictionary) -> void:
+		id = "T05"
+		requires = PackedStringArray(["peripheral"])
+		repeat = 1
+		timeout_s = 5.0
+		faults = shared_faults
+
+	func run(ctx: CheckContext) -> CheckResult:
+		var static_read := ctx.uuids("rw/static_read")
+		faults["double_terminal"] = &"read"
+		var doubled: Dictionary = await ctx.client.read(ctx.device, static_read[0], static_read[1])
+		doubled_id = doubled.id
+		faults.erase("double_terminal")
+		faults["delay_terminal"] = &"read"
+		faults["delay_terminal_ms"] = 60000
+		late_id = ctx.client.start_read(ctx.device, static_read[0], static_read[1])
+		await ctx.clock.sleep(60.0)
+		return CheckResult.ok()
 
 
 ## The firmware with a defect T23 must catch: a connection doesn't clear the alternate advertising
@@ -216,7 +246,7 @@ func test_t20_names_a_doubled_terminal() -> bool:
 	check(summary.get("T20") == _entry(0, 1, 0, CheckResult.MISMATCH), "T20 failed: %s" % [summary])
 	var violations: Array = _line_of("T20").get("detail", {}).get("violations", [])
 	var named := {}
-	var pattern := RegEx.create_from_string("^client 1: id (\\d+) \\(read, device aa:bb:cc:dd:ee:01\\): 2 terminal events$")
+	var pattern := RegEx.create_from_string("^client 1 \\(session\\): id (\\d+) \\(read, device aa:bb:cc:dd:ee:01\\): 2 terminal events$")
 	for line: String in violations:
 		var matched := pattern.search(line)
 		check(matched != null, "the violation names a read's ID and its operation: %s" % line)
@@ -227,6 +257,24 @@ func test_t20_names_a_doubled_terminal() -> bool:
 	var ids := named.keys()
 	ids.sort()
 	check(not doubled.is_empty() and ids == doubled, "it names exactly the reads whose terminal event came twice: %s, %s" % [ids, doubled])
+	await _finish()
+	return true
+
+## FW-3 (Codex CX3 = M6-4, R-P3-50): a doubled terminal event seen before a timeout's abandonment is
+## evidence T20 keeps. The abandoned client's ledger is audited, labelled as such; the read it had in
+## flight when it was abandoned got no terminal event, by design, and is exempt.
+func test_t20_reports_a_doubled_terminal_from_an_abandoned_client() -> bool:
+	rig = CheckRig.new("t20_abandoned")
+	var abandoned := DoubledThenAbandoned.new(rig.faults)
+	var summary: Dictionary = await rig.run([abandoned, T20.new()], 1)
+	check(summary.get("T05") == _entry(0, 1, 0, CheckResult.HARNESS_TIMEOUT), "the check was abandoned at its timeout: %s" % [summary])
+	check(summary.get("T20") == _entry(0, 1, 0, CheckResult.MISMATCH), "T20 failed: %s\n%s" % [summary, _problems()])
+	var audit: Dictionary = _line_of("T20").get("detail", {})
+	check(abandoned.doubled_id > 0 and abandoned.late_id > 0, "both reads were made: %d, %d" % [abandoned.doubled_id, abandoned.late_id])
+	check(audit.get("violations", []) == ["client 1 (abandoned): id %d (read, device aa:bb:cc:dd:ee:01): 2 terminal events" % abandoned.doubled_id],
+		"it names the doubled read, from the abandoned client, and spares the read in flight: %s" % [audit])
+	check(audit.get("clients") == 2.0 and audit.get("abandoned") == 1.0,
+		"it audited the abandoned client and the replacement: %s" % [audit])
 	await _finish()
 	return true
 

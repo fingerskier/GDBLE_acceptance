@@ -229,6 +229,7 @@ class StaleReachCheck extends "res://checks/acceptance_check.gd":
 		var kept_peripheral: Dictionary = ctx.peripheral
 		var kept_info: Dictionary = ctx.peripheral_info
 		var kept_ledgers: Array = ctx.retired_ledgers
+		var kept_abandoned: Array = ctx.abandoned_ledgers
 		runner._step.deadline_ms = 0
 		runner._on_deadline(runner._generation)
 		# FakeBle's request IDs, which the manager and its devices share: one per request made.
@@ -243,9 +244,11 @@ class StaleReachCheck extends "res://checks/acceptance_check.gd":
 		ctx.second["name"] = "stale"
 		ctx.peripheral_info["fw"] = "stale"
 		ctx.retired_ledgers.append(null)
+		ctx.abandoned_ledgers.append(null)
 		kept_peripheral["name"] = "stale"
 		kept_info["board"] = "stale"
 		kept_ledgers.append(null)
+		kept_abandoned.append(null)
 		await ctx.clock.create_timer(0.5).timeout
 		timer_resumed = true
 		return CheckResult.ok()
@@ -577,6 +580,8 @@ func test_stale_check_cannot_reach_the_session() -> bool:
 	check(ctx.peripheral_info == {"name": ProfileGen.NAME, "fw": "gdble-ref fake", "board": "fake_ble"},
 		"the session's peripheral_info is untouched: %s" % [ctx.peripheral_info])
 	check(ctx.retired_ledgers.is_empty(), "the session's retired_ledgers are untouched: %s" % [ctx.retired_ledgers])
+	check(ctx.abandoned_ledgers.size() == 1 and ctx.abandoned_ledgers[0] != null,
+		"the session kept the abandoned client's ledger, and only it (R-P3-50): %s" % [ctx.abandoned_ledgers])
 	await _finish()
 	return true
 

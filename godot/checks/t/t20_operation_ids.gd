@@ -1,14 +1,18 @@
 extends "res://checks/acceptance_check.gd"
 ## T20, operation-ID contract (spec 7.4, 7.5): across the whole run, every positive request ID got
-## exactly one terminal event. It audits the ledger of every client freed in good order during
-## the run (ctx.retired_ledgers, oldest first), then the session client's, if there is one: T02
-## and T01 leave none. Each violation is a line of detail.violations, naming the client (counted
-## in that order), the ID, the operation and the number of terminal events; detail.clients and
-## detail.requests say how much was audited.
+## exactly one terminal event. It audits every client's ledger, numbered in this order:
+## - "retired": each client freed in good order during the run (ctx.retired_ledgers, oldest first);
+## - "abandoned": each client the runner abandoned at a timeout or Stop (ctx.abandoned_ledgers,
+##   oldest first). Its requests in flight never got a terminal event, by design (R-P3-17), so a
+##   request with none is exempt there; more than one, or one for an ID nobody asked for, is still a
+##   violation (R-P3-50);
+## - "session": the session's client, if there is one (T02 and T01 leave none).
+## Each violation is a line of detail.violations, naming the client by number and origin, the ID,
+## the operation and the number of terminal events: `client N (origin): id X (operation, source):
+## k terminal events`. detail.clients and detail.requests say how much was audited, and
+## detail.abandoned how many of the clients were abandoned ones, when any were.
 ## The runner runs T20 after every other selected check, whatever the id order
-## (CheckRunner.LAST), and gives it no preparation, so it sees the run as the others left it. It
-## doesn't see a client abandoned after a timeout: that client's requests in flight never get a
-## terminal event, by design (R-P3-17), so its ledger is dropped.
+## (CheckRunner.LAST), and gives it no preparation, so it sees the run as the others left it.
 
 const CheckFindings = preload("res://checks/check_findings.gd")
 
@@ -20,17 +24,26 @@ func _init() -> void:
 
 func run(ctx: CheckContext) -> CheckResult:
 	var found := CheckFindings.new()
-	var ledgers: Array = ctx.retired_ledgers.duplicate()
+	# [origin, ledger], in audit order.
+	var audited := []
+	for ledger in ctx.retired_ledgers:
+		audited.append(["retired", ledger])
+	for ledger in ctx.abandoned_ledgers:
+		audited.append(["abandoned", ledger])
 	if is_instance_valid(ctx.client):
-		ledgers.append(ctx.client.ledger)
+		audited.append(["session", ctx.client.ledger])
 	var violations := PackedStringArray()
 	var requests := 0
-	for index in ledgers.size():
-		requests += ledgers[index].request_count()
-		for line in ledgers[index].violations():
-			violations.append("client %d: %s" % [index + 1, line])
-	found.detail["clients"] = ledgers.size()
+	for index in audited.size():
+		var origin: String = audited[index][0]
+		var ledger = audited[index][1]
+		requests += ledger.request_count()
+		for line in ledger.violations(origin == "abandoned"):
+			violations.append("client %d (%s): %s" % [index + 1, origin, line])
+	found.detail["clients"] = audited.size()
 	found.detail["requests"] = requests
+	if not ctx.abandoned_ledgers.is_empty():
+		found.detail["abandoned"] = ctx.abandoned_ledgers.size()
 	if not violations.is_empty():
 		found.detail["violations"] = violations
 		found.note("%d IDs did not get exactly one terminal event" % violations.size())

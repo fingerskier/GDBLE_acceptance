@@ -40,8 +40,11 @@ func request_count() -> int:
 	return _entries.values().filter(func(entry: Dictionary) -> bool: return entry.registered).size()
 
 ## One line per registered ID whose terminal count isn't one, and per terminal event of an ID
-## that was never registered, in ID order.
-func violations() -> PackedStringArray:
+## that was never registered, in ID order. With `exempt_unfinished`, a registered ID that got no
+## terminal event is no violation: a client the runner abandoned (a timeout or Stop) leaves the
+## requests it had in flight so by design (R-P3-17), while more than one terminal event, or one
+## nobody asked for, is still evidence against GDBLE (R-P3-50).
+func violations(exempt_unfinished := false) -> PackedStringArray:
 	var lines := PackedStringArray()
 	var ids := _entries.keys()
 	ids.sort()
@@ -50,7 +53,7 @@ func violations() -> PackedStringArray:
 		var line := "id %d (%s, %s): %d terminal events" % [id, entry.operation, entry.source, entry.terminals]
 		if not entry.registered:
 			lines.append(line + ", but no request returned that ID")
-		elif entry.terminals != 1:
+		elif entry.terminals > 1 or (entry.terminals == 0 and not exempt_unfinished):
 			lines.append(line)
 	return lines
 

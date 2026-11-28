@@ -69,9 +69,12 @@ var name2 := ProfileGen.SECOND_NAME
 ## The node that the managers and clients this context makes are added to. It must be in the tree.
 var host: Node
 ## The ledgers of clients freed in good order (free_client(), fresh_client()), oldest first, for a
-## check of the whole run (T20) to read beside client.ledger. An abandoned client's ledger is not
-## kept: its requests in flight never get a terminal event, by design.
+## check of the whole run (T20) to read beside client.ledger.
 var retired_ledgers: Array = []
+## The ledgers of clients the runner abandoned (abandon_client(): a timeout or Stop), oldest first.
+## Their requests in flight never get a terminal event, by design, but what they did get is still
+## evidence: T20 audits them for IDs with more than one terminal event (R-P3-50).
+var abandoned_ledgers: Array = []
 
 ## A step context's session; null for the session itself.
 var _session: _CheckContext
@@ -79,9 +82,9 @@ var _scope: Scope
 var _stale := false
 
 ## A context for one step of a run, sharing this session's client, manager and device (R-P3-17).
-## Its peripheral, second, peripheral_info and retired_ledgers are copies, so nothing a step keeps
-## can change the session's. Its clock and helpers wait through `step_scope`, a node in the tree;
-## retire() ends them.
+## Its peripheral, second, peripheral_info, retired_ledgers and abandoned_ledgers are copies, so
+## nothing a step keeps can change the session's. Its clock and helpers wait through `step_scope`,
+## a node in the tree; retire() ends them.
 func for_step(step_scope: Scope) -> _CheckContext:
 	var session := _session_or_self()
 	var step := _CheckContext.new()
@@ -99,6 +102,7 @@ func for_step(step_scope: Scope) -> _CheckContext:
 	step.name2 = session.name2
 	step.host = session.host
 	step.retired_ledgers = session.retired_ledgers.duplicate()
+	step.abandoned_ledgers = session.abandoned_ledgers.duplicate()
 	return step
 
 ## Ends a step context: it goes stale, its scope freezes and is freed, so nothing waiting through
@@ -114,6 +118,7 @@ func retire() -> void:
 	second = {}
 	peripheral_info = {}
 	retired_ledgers = []
+	abandoned_ledgers = []
 	if is_instance_valid(_scope):
 		_scope.set_block_signals(true)
 		_scope.queue_free()
@@ -122,11 +127,15 @@ func is_stale() -> bool:
 	return _stale
 
 ## Freezes this session's client for good (BleClient.freeze()): none of its calls returns, and none
-## submits anything more. Then frees it. The manager stays, for its owner's teardown or the next
-## helper's replacement, which waits until it is gone (R-P3-7, R-P3-17).
+## submits anything more. Then frees it, keeping its ledger in abandoned_ledgers (R-P3-50). The
+## manager stays, for its owner's teardown or the next helper's replacement, which waits until it is
+## gone (R-P3-7, R-P3-17).
 func abandon_client() -> void:
 	if is_instance_valid(client):
 		client.freeze()
+		abandoned_ledgers.append(client.ledger)
+		if _session != null:
+			_session.abandoned_ledgers.append(client.ledger)
 		client.queue_free()
 	_adopt(null, _alive(manager), null)
 

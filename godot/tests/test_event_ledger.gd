@@ -39,6 +39,24 @@ func test_unregistered_terminal_is_a_violation() -> bool:
 	check(ledger.violations().is_empty(), "ID 9, once registered, has its one terminal: %s" % [ledger.violations()])
 	return true
 
+## R-P3-50: an abandoned client's ledger exempts only the requests that got no terminal event; a
+## doubled terminal, and a terminal for an ID nobody asked for, stay violations.
+func test_exempt_unfinished_spares_only_requests_without_a_terminal() -> bool:
+	var ledger := EventLedger.new()
+	ledger.register(7, &"read", SOURCE)
+	ledger.record(_event(7, &"read", &"succeeded", true), SOURCE)
+	ledger.record(_event(7, &"read", &"succeeded", true), SOURCE)
+	ledger.register(8, &"write", SOURCE) # In flight when the client was abandoned.
+	ledger.register(9, &"read", SOURCE)
+	ledger.record(_event(9, &"read", &"succeeded", true), SOURCE)
+	ledger.record(_event(10, &"connect", &"failed", true), SOURCE) # Never registered.
+	check(ledger.violations().size() == 3, "unexempted, IDs 7, 8 and 10 are violations: %s" % [ledger.violations()])
+	var exempt := ledger.violations(true)
+	check(exempt == PackedStringArray(["id 7 (read, %s): 2 terminal events" % SOURCE,
+		"id 10 (connect, %s): 1 terminal events, but no request returned that ID" % SOURCE]),
+		"exempted, only ID 8's missing terminal is spared: %s" % [exempt])
+	return true
+
 ## T20 records how many requests it audited: the registered IDs, not the events.
 func test_request_count_counts_registered_ids() -> bool:
 	var ledger := EventLedger.new()
