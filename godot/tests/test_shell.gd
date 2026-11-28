@@ -288,6 +288,57 @@ func test_gdble_is_loaded_before_the_headless_branch() -> bool:
 	GdbleLoader.reset_record(saved)
 	return true
 
+## iOS safe area and content scale (P2 readiness item 8): the math, pinned without a device.
+func test_safe_insets_in_layout_units() -> bool:
+	# An iPhone 15 portrait: 1179 x 2556 px at scale 3, a 59 pt notch band, a 34 pt home indicator.
+	var insets: Vector4 = ShellScript.safe_insets(Rect2i(0, 177, 1179, 2277), Vector2i(1179, 2556), 3.0)
+	check(insets == Vector4(0, 59, 0, 34), "portrait insets: %s" % insets)
+	# Landscape: the notch side bands move to the left and right edges, the indicator stays at the bottom.
+	insets = ShellScript.safe_insets(Rect2i(177, 0, 2202, 1179 - 63), Vector2i(2556, 1179), 3.0)
+	check(insets == Vector4(59, 0, 59, 21), "landscape insets: %s" % insets)
+	check(ShellScript.safe_insets(Rect2i(), Vector2i(1179, 2556), 3.0) == Vector4.ZERO, "an empty safe area gives no inset")
+	check(ShellScript.safe_insets(Rect2i(0, 0, 100, 100), Vector2i.ZERO, 1.0) == Vector4.ZERO, "no screen, no inset")
+	check(ShellScript.safe_insets(Rect2i(0, 0, 1179, 2556), Vector2i(1179, 2556), 3.0) == Vector4.ZERO, "a full-screen safe area gives no inset")
+	check(ShellScript.safe_insets(Rect2i(-5, -5, 1200, 2600), Vector2i(1179, 2556), 1.0) == Vector4.ZERO, "a safe area past the screen gives no inset")
+	return true
+
+func test_shell_applies_scale_and_safe_area() -> bool:
+	var window := tree.root
+	var before := window.content_scale_factor
+	var shell = Shell.instantiate()
+	var state := {"scale": 3.0, "safe": Rect2i(0, 177, 1179, 2277)}
+	shell.scale_provider = func() -> float: return state.scale
+	shell.safe_area_provider = func() -> Dictionary: return {"safe": state.safe, "screen": Vector2i(1179, 2556)}
+	shell.mode_factory = func(_mode_name: StringName):
+		return FakeChecksMode.new()
+	tree.root.add_child(shell)
+	check(shell.content_scale == 3.0 and is_equal_approx(window.content_scale_factor, 3.0), "the window scale is 3 (%s)" % window.content_scale_factor)
+	check(shell.insets == Vector4(0, 59, 0, 34), "insets: %s" % shell.insets)
+	var frame: MarginContainer = shell._frame
+	check(frame.get_theme_constant("margin_top") == 59 and frame.get_theme_constant("margin_bottom") == 34
+		and frame.get_theme_constant("margin_left") == 0, "the frame keeps the tab bar and the modes inside the safe area")
+	check(shell.tabs.get_parent().get_parent() == frame, "the tab bar is inside the frame")
+	# A rotation: the window's size changes and the providers answer differently.
+	state.safe = Rect2i(177, 0, 2277, 1116)
+	shell.apply_layout()
+	check(shell.insets.x == 59 and shell.insets.y == 0 and frame.get_theme_constant("margin_left") == 59, "the layout follows a new safe area: %s" % shell.insets)
+	state.scale = 1.0
+	state.safe = Rect2i()
+	shell.apply_layout()
+	check(is_equal_approx(window.content_scale_factor, 1.0) and shell.insets == Vector4.ZERO, "back to scale 1 and no inset")
+	shell.queue_free()
+	await tree.process_frame
+	window.content_scale_factor = before
+	return true
+
+func test_desktop_shell_leaves_the_window_alone() -> bool:
+	var window := tree.root
+	var before := window.content_scale_factor
+	var shell = _start_shell()
+	check(shell.content_scale == 1.0 and is_equal_approx(window.content_scale_factor, before), "no content scale change by default")
+	check(shell.insets == Vector4.ZERO, "no inset by default: %s" % shell.insets)
+	return true
+
 ## Starts the shell from main.tscn. Explore gets a fresh FakeManager, passed to `setup` first,
 ## unless `explore` builds the mode instead; every other mode is a FakeChecksMode.
 func _start_shell(setup := Callable(), explore := Callable()):

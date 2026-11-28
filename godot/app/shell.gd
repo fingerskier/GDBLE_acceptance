@@ -12,6 +12,7 @@ signal mode_changed(name: StringName)
 signal _settled
 
 const AppMode = preload("res://app/app_mode.gd")
+const _AppShell = preload("res://app/shell.gd")
 const ExploreMode = preload("res://app/explore_mode.gd")
 const PlaceholderMode = preload("res://app/placeholder_mode.gd")
 const Locale = preload("res://app/locale.gd")
@@ -43,14 +44,30 @@ var run_headless := Callable(CheckCli, &"run_headless")
 ## still leaves the free its time. A mode that overruns its share is logged and the switch goes
 ## on. Keep it at least 3 s + NATIVE_FREE_S, or the shell cuts AppMode's own wait short.
 var teardown_limit_s := 6.0
+## func() -> float: the content scale factor to apply (1.0 leaves the window as it is). The default
+## is the screen's scale on iOS, where the window is in physical pixels, and 1.0 elsewhere (the
+## vendored debugger scales Android itself). Tests replace it.
+var scale_provider: Callable
+## func() -> Dictionary {safe: Rect2i, screen: Vector2i}: the display's safe area and size in
+## physical pixels. The default reports the whole screen, so no inset, except on a mobile platform,
+## where it reports the system's safe area (the notch, the home indicator). Tests replace it.
+var safe_area_provider: Callable
+## The content scale factor the shell last applied, and the safe-area insets in layout units
+## (left, top, right, bottom) that its frame last used.
+var content_scale := 1.0
+var insets := Vector4.ZERO
 var tabs: TabBar
+var _frame: MarginContainer
 var _content: Control
+var _scaled := false
 var _current_name: StringName = &""
 var _switching := false
 var _pending: StringName = &""
 
 func _init() -> void:
 	mode_factory = _build_mode
+	scale_provider = _native_scale
+	safe_area_provider = _native_safe_area
 
 func _ready() -> void:
 	Locale.force_english()
@@ -148,10 +165,13 @@ func _build_mode(mode_name: StringName) -> AppMode:
 	return PlaceholderMode.new(TITLES[MODES.find(mode_name)])
 
 func _build_ui() -> void:
+	# The frame keeps everything inside the safe area; apply_layout() sets its margins.
+	_frame = MarginContainer.new()
+	_frame.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	add_child(_frame)
 	var layout := VBoxContainer.new()
-	layout.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	layout.add_theme_constant_override("separation", 0)
-	add_child(layout)
+	_frame.add_child(layout)
 	tabs = TabBar.new()
 	tabs.custom_minimum_size.y = 44 # Touch-sized, like the explorer's own tabs.
 	for title in TITLES:
@@ -161,6 +181,51 @@ func _build_ui() -> void:
 	_content = Control.new()
 	_content.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	layout.add_child(_content)
+	apply_layout()
+	get_window().size_changed.connect(apply_layout)
+
+func _exit_tree() -> void:
+	var window := get_window()
+	if window != null and window.size_changed.is_connected(apply_layout):
+		window.size_changed.disconnect(apply_layout)
+
+## Applies the content scale and the safe-area insets from their providers. Called when the UI is
+## built and whenever the window's size changes (a rotation moves the notch).
+func apply_layout() -> void:
+	var factor: float = scale_provider.call()
+	content_scale = factor if factor > 0.0 else 1.0
+	# A shell that never scaled leaves the window's factor alone.
+	if content_scale != 1.0 or _scaled:
+		get_window().content_scale_factor = content_scale
+		_scaled = true
+	var area: Dictionary = safe_area_provider.call()
+	insets = _AppShell.safe_insets(area.get("safe", Rect2i()), area.get("screen", Vector2i.ZERO), content_scale)
+	_frame.add_theme_constant_override("margin_left", ceili(insets.x))
+	_frame.add_theme_constant_override("margin_top", ceili(insets.y))
+	_frame.add_theme_constant_override("margin_right", ceili(insets.z))
+	_frame.add_theme_constant_override("margin_bottom", ceili(insets.w))
+
+## The gaps between the screen's edges and its safe area, in layout units (physical pixels divided
+## by `factor`), as (left, top, right, bottom). A safe area that is empty or outside the screen gives
+## no inset.
+static func safe_insets(safe: Rect2i, screen: Vector2i, factor: float) -> Vector4:
+	if safe.size.x <= 0 or safe.size.y <= 0 or screen.x <= 0 or screen.y <= 0 or factor <= 0.0:
+		return Vector4.ZERO
+	return Vector4(
+		maxf(0.0, safe.position.x) / factor,
+		maxf(0.0, safe.position.y) / factor,
+		maxf(0.0, screen.x - safe.end.x) / factor,
+		maxf(0.0, screen.y - safe.end.y) / factor)
+
+func _native_scale() -> float:
+	if OS.get_name() == "iOS":
+		return maxf(1.0, DisplayServer.screen_get_scale())
+	return 1.0
+
+func _native_safe_area() -> Dictionary:
+	if not OS.has_feature("mobile"):
+		return {}
+	return {"safe": DisplayServer.get_display_safe_area(), "screen": DisplayServer.screen_get_size()}
 
 func _on_tab_changed(index: int) -> void:
 	switch_to(MODES[index])
