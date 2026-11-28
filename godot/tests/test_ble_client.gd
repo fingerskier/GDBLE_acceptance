@@ -237,6 +237,98 @@ func test_reconnect_device_after_remote_disconnect() -> bool:
 	await _finish()
 	return true
 
+## A remote drop that lands while a local disconnect is in flight: GDBLE notes it and lets the
+## disconnect succeed, cancels nothing and reports no disconnect/received (src/core/lifecycle.rs:
+## 133-136, src/core.rs:1285-1289). A read queued behind the disconnect then fails NOT_CONNECTED, as
+## every request to a disconnected device does.
+func test_remote_drop_during_local_disconnect() -> bool:
+	_start()
+	var device = await _connect()
+	var peripheral = manager.peripherals[0]
+	var unsolicited := []
+	client.unsolicited.connect(func(event: Dictionary):
+		if event.operation == &"disconnect":
+			unsolicited.append(event.phase))
+	var disconnects := []
+	manager.device_disconnected.connect(func(address: String): disconnects.append(address))
+	var dropped := []
+	device.disconnected.connect(func(): dropped.append(true))
+	var static_read := _uuids("rw/static_read")
+	var outcomes := {}
+	var disconnecting := func(): outcomes["disconnect"] = await client.disconnect_device(device)
+	disconnecting.call()
+	# The peripheral drops the link at the disconnect's own virtual time. The fake runs steps due at
+	# the same time in the order they were made, so the disconnect starts first and the drop lands
+	# while it is in flight (white-box).
+	peripheral._disconnect_due = clock.now_ms()
+	var reading := func(): outcomes["read"] = await client.read(device, static_read[0], static_read[1])
+	reading.call()
+	for _frame in 300:
+		if outcomes.size() == 2:
+			break
+		await tree.process_frame
+	await clock.sleep(1.0) # A late disconnect/received would arrive by now.
+	var local: Dictionary = outcomes.get("disconnect", {})
+	check(local.get("ok", false) and local.get("phase") == &"succeeded" and local.get("value") == null,
+		"the local disconnect succeeded: %s" % [local])
+	check(outcomes.get("read", {}).get("error", {}).get("code") == "NOT_CONNECTED",
+		"the read queued behind it failed NOT_CONNECTED: %s" % [outcomes.get("read")])
+	check(unsolicited.is_empty(), "no disconnect/received was reported: %s" % [unsolicited])
+	check(disconnects == [ADDRESS.to_lower()] and dropped.size() == 1,
+		"one device_disconnected and one disconnected: %s, %d" % [disconnects, dropped.size()])
+	check(not device.is_connected(), "the device is disconnected")
+	check(client.ledger.violations().is_empty(), "ledger: %s" % [client.ledger.violations()])
+	check((await client.reconnect_device(ADDRESS)).ok, "reconnect_device after it")
+	await _finish()
+	return true
+
+## GDBLE keeps one DeviceInfo per address for the Manager's lifetime and merges each advertisement
+## into it field by field (src/core/lifecycle.rs:15-30): a field the advertisement carries replaces
+## the old value, manufacturer and service data join what was known key by key (btleplug's
+## CoreBluetooth properties), and a field it doesn't carry keeps its value. So after the alternate
+## set, which lists no services and no TX power, the default set's linger on the Manager that saw
+## it, beside the alternate set's service data. A fresh Manager sees the alternate set alone.
+func test_advertisement_fields_merge_per_address() -> bool:
+	_start()
+	var device = await _connect()
+	var adv: Dictionary = ProfileGen.ADV
+	var control: String = adv.scan_response_service
+	var opcodes: Dictionary = ProfileGen.OPCODES.btleplug
+	await _command("control/control_point", PackedByteArray([opcodes.change_advertisements]))
+	await _command("control/control_point", PackedByteArray([opcodes.trigger_disconnect]))
+	for _frame in 300:
+		if not device.is_connected():
+			break
+		await tree.process_frame
+	var carries_alternate := func(info: Dictionary) -> bool: return info.get("service_data", {}).has(control)
+	var merged: Dictionary = await client.scan_until(carries_alternate)
+	check(merged.ok, "a scan sees the alternate set: %s" % [merged])
+	if merged.ok:
+		var info: Dictionary = merged.value
+		check(info.kind == &"updated", "the Manager knew the peripheral, so its view was updated: %s" % [info.kind])
+		check(info.service_data == {control: adv.alt_service_data}, "the alternate set's service data: %s" % [info.service_data])
+		check(info.services.size() == 1 and info.services[0] == control and info.tx_power_level == adv.tx_power,
+			"the default set's service list and TX power linger: %s" % [[info.services, info.tx_power_level]])
+		check(info.manufacturer_data == {adv.manufacturer_id: adv.manufacturer_data}, "the manufacturer data: %s" % [info.manufacturer_data])
+		var listed := {}
+		for each in manager.get_discovered_devices():
+			if each.address == ADDRESS:
+				listed = each
+		# Later sightings may have changed the RSSI since; every other field is the merged view.
+		info.erase("kind")
+		info.erase("rssi")
+		listed.erase("rssi")
+		check(listed == info, "get_discovered_devices() holds the same merged view: %s" % [listed])
+	await _fresh_manager()
+	var fresh: Dictionary = await client.scan_until(_named(ProfileGen.NAME))
+	check(fresh.ok, "a fresh manager's scan: %s" % [fresh])
+	if fresh.ok:
+		var alone: Dictionary = fresh.value
+		check(alone.kind == &"discovered" and alone.services.is_empty() and alone.tx_power_level == null
+			and alone.service_data == {control: adv.alt_service_data}, "a fresh manager sees the alternate set alone: %s" % [alone])
+	await _finish()
+	return true
+
 ## Spec 7.4: a call waits longer than GDBLE's own 30 s deadline, so a stalled operation reports
 ## GDBLE's TIMEOUT before the harness gives up. scan_until's timeout is a discovery window instead.
 func test_call_timeouts_exceed_gdble_deadline() -> bool:
@@ -370,6 +462,17 @@ func _finish() -> void:
 			break
 		await tree.process_frame
 	check(FakeBle.Manager.live_count == 0, "the FakeBle manager outlived the test (live: %d)" % FakeBle.Manager.live_count)
+
+## Frees the client and manager, then makes a new pair, initialized, for the same peripherals.
+func _fresh_manager() -> void:
+	var nearby: Array = manager.peripherals
+	await _finish()
+	manager = FakeBle.Manager.new(clock, nearby)
+	tree.root.add_child(manager)
+	client = BleClient.new()
+	tree.root.add_child(client)
+	client.setup(manager, clock)
+	check((await client.initialize()).ok, "the fresh manager initializes")
 
 ## Initializes, finds the peripheral, connects and discovers. Returns the connected device, or
 ## null after recording why.

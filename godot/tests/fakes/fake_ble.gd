@@ -24,6 +24,9 @@ extends RefCounted
 ##   CoreBluetooth forgets the peripheral and ignores a connect until a scan sees it again, so
 ##   such a connect ends with TIMEOUT at GDBLE's deadline. BleClient.reconnect_device() scans
 ##   first.
+## And GDBLE's own: a Manager merges each sighting into the peripheral's DeviceInfo field by field
+## for its lifetime (Wire.merged_device_info), so a field one advertising set lacks keeps the value
+## another set gave it.
 ##
 ## The Manager's _process replays, in order, every timed step due up to clock.now_ms(), so keep
 ## it in the tree, as GDBLE requires of a BluetoothManager.
@@ -408,10 +411,13 @@ class Manager extends Node:
 					_device_progress(peripheral.advertisement(faults.get("advert_missing_manufacturer", false)))
 		_schedule(ADVERTISING_INTERVAL_MS, _sighting.bind(id))
 
-	## GDBLE's device_progress: a first sighting is `discovered`, a changed one `updated`, and an
+	## GDBLE's advertisement and device_progress: `advertised` (the fields one advertisement
+	## carries) merges into the address's DeviceInfo, field by field, for the Manager's lifetime
+	## (Wire.merged_device_info). A first sighting is `discovered`, a changed view `updated`, and an
 	## unchanged one nothing.
-	func _device_progress(info: Dictionary) -> void:
-		var key := Wire.normalized_address(info.address)
+	func _device_progress(advertised: Dictionary) -> void:
+		var key := Wire.normalized_address(advertised.address)
+		var info := Wire.merged_device_info(_known.get(key, {}), advertised)
 		var kind := &"discovered"
 		if _known.has(key):
 			if _known[key] == info:
@@ -620,18 +626,23 @@ class Manager extends Node:
 			_fail_command(command, failure.code, failure.detail)
 		_start_next(command.key)
 
-	## GDBLE's invalidate_device, after the peripheral dropped the link: the request in flight
-	## and the queued ones fail with CANCELLED, then `disconnect/received` "remote".
+	## The peripheral dropped the link: GDBLE's remote_disconnect (src/core/lifecycle.rs:127-148).
+	## While a local disconnect is in flight, GDBLE only notes the drop, and that disconnect then
+	## succeeds: nothing is cancelled and no `disconnect/received` follows (lifecycle.rs:133-136,
+	## src/core.rs:1285-1289). Otherwise it is invalidate_device: the request in flight and the
+	## queued ones fail with CANCELLED, then `disconnect/received` "remote".
 	func _link_lost(peripheral: Peripheral) -> void:
 		var key := Wire.normalized_address(peripheral.address)
 		if not _sessions.has(key):
 			return
 		var session: Session = _sessions[key]
 		session.peripheral = null
+		_sighted.erase(key)
+		if session.state == Link.DISCONNECTING:
+			return # _finish_disconnect completes it, and the requests queued behind it stay queued.
 		session.state = Link.DISCONNECTED
 		session.subscriptions.clear()
 		session.discovered = false
-		_sighted.erase(key)
 		var cancelled: Array[Dictionary] = []
 		if not session.in_flight.is_empty():
 			cancelled.append(session.in_flight)
@@ -1057,27 +1068,25 @@ class Peripheral extends RefCounted:
 			now = clock.now_ms()
 		return not _is_linked() and now >= _silent_until
 
-	## What a scan sees, as GDBLE's DeviceInfo. The alternate set (btleplug's
-	## change_advertisements, applied at the next advertising start) has no service list or TX
-	## power, and carries service data in the scan response. The RSSI varies.
+	## What one sighting (an advertisement and its scan response) carries, as the DeviceInfo fields
+	## it sets; a field it doesn't carry is absent, and the Manager keeps that field's last value
+	## (Wire.merged_device_info). Per main.c's advertising_data_init: the name and RSSI always,
+	## which varies; the default set the control service's UUID list and the TX power; the
+	## alternate set (btleplug's change_advertisements, applied at the next advertising start) the
+	## control service's data instead; both the manufacturer data.
 	func advertisement(missing_manufacturer := false) -> Dictionary:
 		_sightings += 1
 		var adv: Dictionary = ProfileGen.ADV
-		var service_uuids: Array[String] = []
-		var service_data := {}
-		var tx_power: Variant = adv.tx_power
+		var carried := {"address": address, "name": name, "rssi": -50 - _sightings % 7}
 		if alt_adv_pending:
-			service_data[adv.scan_response_service] = adv.alt_service_data
-			tx_power = null
+			carried["service_data"] = {adv.scan_response_service: adv.alt_service_data}
 		else:
-			service_uuids.append(adv.scan_response_service)
-		var manufacturer_data := {}
+			var service_uuids: Array[String] = [adv.scan_response_service]
+			carried["services"] = service_uuids
+			carried["tx_power_level"] = adv.tx_power
 		if not missing_manufacturer:
-			manufacturer_data[adv.manufacturer_id] = adv.manufacturer_data
-		return {
-			"address": address, "name": name, "rssi": -50 - _sightings % 7, "services": service_uuids,
-			"manufacturer_data": manufacturer_data, "service_data": service_data, "tx_power_level": tx_power,
-		}
+			carried["manufacturer_data"] = {adv.manufacturer_id: adv.manufacturer_data}
+		return carried
 
 	func link(central: Object) -> void:
 		_central = weakref(central)
@@ -1360,6 +1369,28 @@ class Wire:
 	## BleEvent::failed: a CANCELLED error is the `cancelled` phase.
 	static func failure_phase(code: String) -> StringName:
 		return &"cancelled" if code == "CANCELLED" else &"failed"
+
+	## GDBLE's DeviceInfo of an address after one more sighting. `known` is the info so far, or {}
+	## for a first sighting, and `advertised` holds only the fields the sighting carried
+	## (Peripheral.advertisement()). The sighting's address, name, RSSI, service list and TX power
+	## replace the known ones; its manufacturer and service data join the known ones key by key; a
+	## field it didn't carry keeps its value. That is GDBLE's AdvertisementUpdate::apply on the
+	## known info (src/core/lifecycle.rs:15-30, src/backend.rs:60-70) over btleplug's CoreBluetooth
+	## properties, which fill in the same way (corebluetooth/peripheral.rs:139-181).
+	static func merged_device_info(known: Dictionary, advertised: Dictionary) -> Dictionary:
+		var info := known.duplicate(true)
+		if info.is_empty():
+			var no_services: Array[String] = []
+			info = {"address": "", "name": null, "rssi": null, "services": no_services, "manufacturer_data": {},
+				"service_data": {}, "tx_power_level": null}
+		for field in ["address", "name", "rssi", "services", "tx_power_level"]:
+			if advertised.has(field):
+				var value: Variant = advertised[field]
+				info[field] = value.duplicate() if value is Array else value
+		for field in ["manufacturer_data", "service_data"]:
+			if advertised.has(field):
+				info[field].merge(advertised[field].duplicate(true), true)
+		return info
 
 	## DeviceId::parse: trimmed and lowercase; "" is invalid.
 	static func normalized_address(address: String) -> String:
