@@ -1,0 +1,341 @@
+class_name CheckContext
+extends RefCounted
+## What a check works with (spec 7.4, plan Task 3): the session's BLE client and clock, the
+## peripherals found, and helpers that connect to, command and reset the peripheral. The helpers
+## return results shaped like BleClient's: {ok, id, phase, value, error, event}.
+##
+## One BLE manager at a time (R-P3-7). The context owns the session's manager and its client.
+## fresh_client() and every replacement free the old client and manager, and wait until both are
+## gone, before manager_factory makes another. For an uninitialized manager call
+## fresh_client(false), never manager_factory itself, which would leave two alive.
+##
+## Steps (R-P3-17). The runner gives each step of a run (discovery, a repeat's preparation, the
+## repeat itself) a context of its own, made by for_step(). It shares the session's state, and its
+## clock and helpers wait through a Scope node of that step. When the runner abandons a step (a
+## timeout or cancel()), it retires the step's context and freezes the session's client. From then
+## on nothing that waits through them returns: not the frozen client's calls, not the step clock's
+## sleeps, not the stale context's helpers. The stale context's client, manager, device and
+## manager_factory read null, so code that resumes some other way still can't reach the client or
+## manager that replaced the old ones. On Godot 4.2.2 every coroutine dropped this way leaks a few
+## objects until exit ("ObjectDB instances leaked at exit"); 4.7.2 frees them.
+
+## Never emitted: a stale context's helpers wait on it forever.
+signal _never
+
+const BleClient = preload("res://checks/ble_client.gd")
+const VirtualClock = preload("res://checks/virtual_clock.gd")
+const ProfileGen = preload("res://checks/profile_gen.gd")
+const _CheckContext = preload("res://checks/check_context.gd")
+
+const PERIPHERAL_NOT_FOUND := "PERIPHERAL_NOT_FOUND"
+
+## The client of the session's manager, or null until a helper makes one.
+var client: BleClient
+## The session's one BLE manager, or null; client.manager while there is a client. After the
+## runner's cancel() it stays without a client, for its owner's teardown or a helper's replacement.
+var manager: Node
+## The session's clock. A step context's clock shares its time, but its sleeps end with the step.
+var clock: VirtualClock
+## The DeviceInfo of the peripheral's sighting, or {} until discovery finds it.
+var peripheral := {}
+## The second peripheral's DeviceInfo, or {}.
+var second := {}
+## The peripheral's connected BleDevice, or null.
+var device = null
+## func() -> Node: a new, uninitialized BLE manager, not yet in the tree.
+var manager_factory: Callable
+## {name, fw, board}: the peripheral's name and its Device Information firmware revision and
+## model number, read once per session; {} until read.
+var peripheral_info := {}
+## The names discovery looks for: ProfileGen.NAME and SECOND_NAME, or --name and --name2.
+var name := ProfileGen.NAME
+var name2 := ProfileGen.SECOND_NAME
+## The node that the managers and clients this context makes are added to. It must be in the tree.
+var host: Node
+## The ledgers of clients freed in good order (free_client(), fresh_client()), oldest first, for a
+## check of the whole run (T20) to read beside client.ledger. An abandoned client's ledger is not
+## kept: its requests in flight never get a terminal event, by design.
+var retired_ledgers: Array = []
+
+## A step context's session; null for the session itself.
+var _session: _CheckContext
+var _scope: Scope
+var _stale := false
+
+## A context for one step of a run, sharing this session's state (R-P3-17). Its clock and helpers
+## wait through `step_scope`, a node in the tree; retire() ends them.
+func for_step(step_scope: Scope) -> _CheckContext:
+	var session := _session_or_self()
+	var step := _CheckContext.new()
+	step._session = session
+	step._scope = step_scope
+	step.client = session.client
+	step.manager = session.manager
+	step.device = session.device
+	step.clock = ScopedClock.new(session.clock, step_scope)
+	step.peripheral = session.peripheral
+	step.second = session.second
+	step.manager_factory = session.manager_factory
+	step.peripheral_info = session.peripheral_info
+	step.name = session.name
+	step.name2 = session.name2
+	step.host = session.host
+	step.retired_ledgers = session.retired_ledgers
+	return step
+
+## Ends a step context: it goes stale, and its scope freezes and is freed, so nothing waiting
+## through it returns (R-P3-17).
+func retire() -> void:
+	_stale = true
+	client = null
+	manager = null
+	device = null
+	manager_factory = Callable()
+	if is_instance_valid(_scope):
+		_scope.set_block_signals(true)
+		_scope.queue_free()
+
+func is_stale() -> bool:
+	return _stale
+
+## Freezes this session's client, so that none of its calls returns, and frees it. The manager
+## stays, for its owner's teardown or the next helper's replacement (R-P3-7, R-P3-17).
+func abandon_client() -> void:
+	if is_instance_valid(client):
+		client.set_block_signals(true)
+		client.queue_free()
+	_adopt(null, manager, null)
+
+## "svc/chr" -> [service UUID, characteristic UUID], from ProfileGen.CHARS.
+func uuids(key: String) -> Array:
+	if not ProfileGen.CHARS.has(key):
+		push_error("CheckContext.uuids: the profile has no characteristic %s" % key)
+		return ["", ""]
+	var characteristic: Dictionary = ProfileGen.CHARS[key]
+	return [characteristic.service, characteristic.uuid]
+
+## The session's client, made from manager_factory and initialized if there is none, and the
+## result of initializing it: ok at once when it already is. A manager left without a client is
+## freed first, and gone before the new one exists.
+func ensure_client() -> Dictionary:
+	await _halt_if_stale()
+	if is_instance_valid(client):
+		if client.manager.is_initialized():
+			return _success(null)
+		var again: Dictionary = await client.initialize()
+		await _halt_if_stale()
+		return again
+	await _free_orphan()
+	if not _make_client():
+		return _failure("NOT_INITIALIZED", "manager_factory made no BLE manager; is the GDBLE extension loaded?")
+	var init: Dictionary = await client.initialize()
+	await _halt_if_stale()
+	return init
+
+## Connects to the session's peripheral and discovers its services when needed (R-P3-12). After
+## any disconnect, connecting needs a fresh scan sighting, so a disconnected peripheral is
+## reconnected with client.reconnect_device(). Each new link needs discover before GATT work, so a
+## link whose services are not known yet is discovered. Returns ok with the connected device as
+## `value`, now also `device`, or the result of the call that failed.
+func ensure_connected() -> Dictionary:
+	var init := await ensure_client()
+	if not init.ok:
+		return init
+	if peripheral.is_empty():
+		return _failure(PERIPHERAL_NOT_FOUND, "%s was not found in this session" % name)
+	var address: String = peripheral.address
+	var handle = client.manager.get_device(address)
+	if handle == null or not handle.is_connected():
+		var linked: Dictionary = await client.reconnect_device(address)
+		await _halt_if_stale()
+		if not linked.ok:
+			return linked
+		handle = linked.value
+	if handle.get_services().is_empty():
+		var discovered: Dictionary = await client.discover(handle)
+		await _halt_if_stale()
+		if not discovered.ok:
+			return discovered
+	_adopt(client, manager, handle)
+	return _success(handle)
+
+## Writes btleplug's opcode `op` (a key of ProfileGen.OPCODES.btleplug), then `args`, with
+## response to control/control_point of `device`.
+func btleplug(op: StringName, args := PackedByteArray()) -> Dictionary:
+	return await _command("btleplug", op, args, "control/control_point")
+
+## Writes gdble's opcode `op` (a key of ProfileGen.OPCODES.gdble), then `args`, with response to
+## gdble_extras/gdble_control of `device`.
+func gdble(op: StringName, args := PackedByteArray()) -> Dictionary:
+	return await _command("gdble", op, args, "gdble_extras/gdble_control")
+
+## ensure_connected(), then btleplug reset_state and gdble stream_stop (spec 7.4). Returns the
+## first failure, or the last write's result.
+func reset_peripheral() -> Dictionary:
+	var connected := await ensure_connected()
+	if not connected.ok:
+		return connected
+	var reset := await btleplug(&"reset_state")
+	if not reset.ok:
+		return reset
+	return await gdble(&"stream_stop")
+
+## A client bound to a new manager from manager_factory, initialized unless `initialize` is false
+## (T01 initializes its own). The session's client and manager are first freed in good order
+## (free_client()) and gone before the new manager exists (R-P3-7). Discovery is deduplicated per
+## manager, so a check that needs a first discovery (T02) starts from a fresh client. Returns the
+## new client, now the session's, or null when manager_factory made no manager.
+func fresh_client(initialize := true) -> BleClient:
+	await _halt_if_stale()
+	if is_instance_valid(client):
+		await free_client(client)
+	await _free_orphan()
+	if not _make_client():
+		return null
+	if initialize:
+		await client.initialize()
+		await _halt_if_stale()
+	return client
+
+## Stops `retired`'s scan and disconnects each of its manager's connected devices, keeps its ledger
+## in retired_ledgers, then frees it and its manager and waits until both are gone. When it is the
+## session's client, the session has none until a helper makes one.
+func free_client(retired: BleClient) -> void:
+	await _halt_if_stale()
+	if not is_instance_valid(retired):
+		return
+	var retired_manager: Node = retired.manager
+	if is_instance_valid(retired_manager):
+		await retired.stop_scan()
+		for each in retired_manager.get_connected_devices():
+			await retired.disconnect_device(each)
+		await _halt_if_stale()
+	retired_ledgers.append(retired.ledger)
+	if retired == client:
+		_adopt(null, null, null)
+	await _free_nodes([retired, retired_manager])
+
+func _session_or_self() -> _CheckContext:
+	return self if _session == null else _session
+
+## Sets the session's client, manager and device, here and in the session.
+func _adopt(new_client: BleClient, new_manager: Node, new_device) -> void:
+	client = new_client
+	manager = new_manager
+	device = new_device
+	if _session != null:
+		_session._adopt(new_client, new_manager, new_device)
+
+func _make_client() -> bool:
+	if host == null or not manager_factory.is_valid():
+		push_error("CheckContext: making a client needs a host node and a manager_factory")
+		return false
+	var made = manager_factory.call()
+	if not (made is Node):
+		push_error("CheckContext: manager_factory made no BLE manager")
+		return false
+	host.add_child(made)
+	var made_client := BleClient.new()
+	host.add_child(made_client)
+	made_client.setup(made, _session_or_self().clock)
+	_adopt(made_client, made, null)
+	return true
+
+## Frees the session's manager when no client serves it any more, as after the runner's cancel().
+func _free_orphan() -> void:
+	if is_instance_valid(client) or not is_instance_valid(manager):
+		return
+	var orphan := manager
+	_adopt(null, null, null)
+	await _free_nodes([orphan])
+
+## Frees `nodes` and waits until all of them are gone, since a new manager may exist only after the
+## old one's free, which blocks for a native BluetoothManager (R-P3-7). It queues the frees: a
+## helper may run inside the old client's own call, where freeing that client at once is an error.
+func _free_nodes(nodes: Array) -> void:
+	var alive := nodes.filter(func(node) -> bool: return is_instance_valid(node))
+	for node in alive:
+		node.queue_free()
+	while alive.any(func(node) -> bool: return is_instance_valid(node)):
+		await _waits().frame()
+		await _halt_if_stale()
+
+## The scope this context waits through: its step's, or for the session one of its own under host.
+func _waits() -> Scope:
+	if _session == null and not is_instance_valid(_scope):
+		_scope = Scope.new()
+		host.add_child(_scope)
+	return _scope
+
+## Never returns once the context is stale (R-P3-17).
+func _halt_if_stale() -> void:
+	if _stale:
+		await _never
+
+func _command(family: String, op: StringName, args: PackedByteArray, key: String) -> Dictionary:
+	await _halt_if_stale()
+	var opcodes: Dictionary = ProfileGen.OPCODES[family]
+	if not opcodes.has(String(op)):
+		return _failure("INVALID_ARGUMENT", "ProfileGen has no %s opcode %s" % [family, op])
+	if not is_instance_valid(client) or device == null:
+		return _failure("NOT_CONNECTED", "no connected device; call ensure_connected() first")
+	var data := PackedByteArray([opcodes[String(op)]])
+	data.append_array(args)
+	var target := uuids(key)
+	var written: Dictionary = await client.write(device, target[0], target[1], data, true)
+	await _halt_if_stale()
+	return written
+
+func _success(value) -> Dictionary:
+	return {"ok": true, "id": 0, "phase": &"", "value": value, "error": _error("", ""), "event": {}}
+
+func _failure(code: String, message: String) -> Dictionary:
+	return {"ok": false, "id": 0, "phase": &"", "value": null, "error": _error(code, message), "event": {}}
+
+func _error(code: String, message: String) -> Dictionary:
+	return {"code": code, "message": message, "retryable": false, "details": {}}
+
+
+## A step's waits (R-P3-17): its context's sleeps and frame waits suspend on `woke`. Freezing the
+## scope (set_block_signals) stops every one of them for good, and freeing it drops them.
+class Scope extends Node:
+	signal woke
+
+	func wake() -> void:
+		woke.emit()
+
+	## Waits for the next frame, or any earlier wake of this scope. A timer per wait: on 4.2.2 a
+	## one-shot connection to process_frame still reads as connected while it fires, so a wait that
+	## resumes inside it could not re-arm it.
+	func frame() -> void:
+		get_tree().create_timer(0.0).timeout.connect(wake)
+		await woke
+
+
+## A step context's clock: the session clock's time and timers, with sleeps that wait through the
+## step's scope, so they end with the step.
+class ScopedClock extends VirtualClock:
+	## Never emitted: a sleep begun after its step ended waits on it forever.
+	signal _never
+
+	var _source: VirtualClock
+	var _scope: Scope
+
+	func _init(source: VirtualClock, step_scope: Scope) -> void:
+		_source = source
+		_scope = step_scope
+		time_scale = source.time_scale
+
+	func now_ms() -> int:
+		return _source.now_ms()
+
+	func create_timer(seconds: float) -> SceneTreeTimer:
+		return _source.create_timer(seconds)
+
+	func sleep(seconds: float) -> void:
+		var deadline := now_ms() + ceili(maxf(seconds, 0.0) * 1000.0)
+		while now_ms() < deadline:
+			if not is_instance_valid(_scope) or _scope.is_blocking_signals() or _scope.is_queued_for_deletion():
+				await _never
+			_source.create_timer((deadline - now_ms()) / 1000.0).timeout.connect(_scope.wake)
+			await _scope.woke

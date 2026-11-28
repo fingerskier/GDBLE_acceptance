@@ -251,6 +251,37 @@ func test_call_timeouts_exceed_gdble_deadline() -> bool:
 			"%s() waits CALL_TIMEOUT_S by default; its default arguments are %s" % [method_name, values])
 	return true
 
+## M7: a Manager serves one client. A second client on it would count the first one's requests
+## as never registered, so setup() refuses it, and keeps refusing after the first is freed.
+func test_second_client_on_one_manager_is_refused() -> bool:
+	_start()
+	var second := BleClient.new()
+	tree.root.add_child(second)
+	Engine.print_error_messages = false # setup()'s refusal is expected here.
+	second.setup(manager, clock)
+	Engine.print_error_messages = true
+	check(second.manager == null, "a second client is refused the manager another client serves")
+	client.setup(manager, clock)
+	check(client.manager == manager, "the serving client may set up again")
+	check((await client.initialize()).ok, "the serving client still works")
+	client.queue_free()
+	for _frame in 30:
+		if not is_instance_valid(client):
+			break
+		await tree.process_frame
+	Engine.print_error_messages = false
+	second.setup(manager, clock)
+	Engine.print_error_messages = true
+	check(second.manager == null, "a manager whose client was freed is still refused to another client")
+	second.queue_free()
+	manager.queue_free()
+	for _frame in 30:
+		if not is_instance_valid(manager) and not is_instance_valid(second):
+			break
+		await tree.process_frame
+	check(FakeBle.Manager.live_count == 0, "the FakeBle manager outlived the test (live: %d)" % FakeBle.Manager.live_count)
+	return true
+
 ## Builds a fresh rig: a clock at TIME_SCALE, one peripheral, a manager and a client.
 func _start() -> void:
 	check(FakeBle.Manager.live_count == 0, "a FakeBle manager from an earlier test is still alive (live: %d)" % FakeBle.Manager.live_count)

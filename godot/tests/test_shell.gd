@@ -246,6 +246,27 @@ func test_locale_forced_english() -> bool:
 	TranslationServer.set_locale(previous)
 	return true
 
+## A headless CLI run (--checks or --suite) branches before the UI and Explore's BluetoothManager
+## exist, so the checks' manager is the only one (spec 7.3); the locale is still forced first.
+func test_headless_arguments_skip_the_ui() -> bool:
+	var previous := TranslationServer.get_locale()
+	TranslationServer.set_locale("zh")
+	var shell = Shell.instantiate()
+	var runs := []
+	shell.cli_args = PackedStringArray(["--suite=ci", "--out=../build/c02.jsonl"])
+	shell.run_headless = func(shell_tree: SceneTree, options: Dictionary): runs.append([shell_tree, options])
+	shell.mode_factory = func(mode_name: StringName):
+		built.append(mode_name)
+		return FakeChecksMode.new()
+	tree.root.add_child(shell)
+	check(runs.size() == 1 and runs[0][0] == tree and runs[0][1].mode == "ci" and runs[0][1].out == "../build/c02.jsonl",
+		"the shell handed the parsed arguments to the headless run: %s" % [runs])
+	check(built.is_empty() and shell.current == null and shell.tabs == null, "no tab bar and no mode were built: %s" % [built])
+	check(FakeManager.live_count == 0, "no manager exists (live: %d)" % FakeManager.live_count)
+	check(TranslationServer.get_locale().begins_with("en"), "the locale is forced before the branch: %s" % TranslationServer.get_locale())
+	TranslationServer.set_locale(previous)
+	return true
+
 ## Starts the shell from main.tscn. Explore gets a fresh FakeManager, passed to `setup` first,
 ## unless `explore` builds the mode instead; every other mode is a FakeChecksMode.
 func _start_shell(setup := Callable(), explore := Callable()):

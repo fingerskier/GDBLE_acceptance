@@ -44,6 +44,11 @@ const GDBLE_DEADLINE_S := 30.0
 const CALL_TIMEOUT_S := 35.0
 ## The ledger source of what the Manager delivers.
 const MANAGER_SOURCE := "manager"
+## The Manager meta naming the client it serves, by instance ID. A second client on the same
+## Manager would count the first one's requests as never registered (false T20 violations), so
+## setup() refuses it, even after the first client is freed: that Manager's pending requests
+## still belong to it.
+const CLIENT_META := &"gdble_acceptance_client"
 ## The operations a Manager owns: their events come from the Manager.
 const MANAGER_OPERATIONS: Array[StringName] = [&"initialize", &"scan", &"resolve_device"]
 ## Device work: its events come from the device that does it, once watched.
@@ -79,14 +84,20 @@ var _subscriptions := {}
 var _collectors := {}
 
 ## Binds the client to `bluetooth_manager` (in the tree, as GDBLE requires) and to the clock that
-## times every call. A client serves one Manager; make another client for another Manager.
+## times every call. A client serves one Manager, and a Manager one client (CLIENT_META): make a
+## new client and Manager together.
 func setup(bluetooth_manager: Node, virtual_clock: VirtualClock) -> void:
 	if manager != null and manager != bluetooth_manager:
 		push_error("BleClient serves one Manager; create another client for another Manager")
 		return
+	var served_by: int = bluetooth_manager.get_meta(CLIENT_META, 0)
+	if served_by != 0 and served_by != get_instance_id():
+		push_error("This Manager already serves another BleClient; give each client its own Manager")
+		return
 	clock = virtual_clock
 	if manager == null:
 		manager = bluetooth_manager
+		manager.set_meta(CLIENT_META, get_instance_id())
 		manager.connect(&"ble_event", _on_manager_event, CONNECT_DEFERRED)
 
 ## Connects `device`'s ble_event, once and deferred. The calls watch their device themselves;

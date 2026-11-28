@@ -114,6 +114,9 @@ class Manager extends Node:
 	## - double_terminal: StringName. Each terminal event of that operation is emitted twice.
 	## - drop_terminal: StringName. No terminal event of that operation is emitted; the request
 	##   still ends inside the fake, so later requests go on.
+	## - delay_terminal: StringName, with delay_terminal_ms: int. Each terminal event of that
+	##   operation is emitted that many virtual ms late, with the state it carries; the request
+	##   still ends inside the fake on time, so later requests go on.
 	## - stream_drop_every: int n. The stream samples whose sequence number + 1 is a multiple of
 	##   n are lost.
 	## - stream_reorder_at: int k. The stream sample with sequence number k arrives after k + 1.
@@ -134,6 +137,9 @@ class Manager extends Node:
 	var clock: VirtualClock
 	## The peripherals in radio range.
 	var peripherals: Array = []
+	## Milliseconds that freeing this manager blocks the main thread, as freeing a real
+	## BluetoothManager does while it joins its core worker (up to 2.1 s, R-P2-25).
+	var free_delay_ms := 0
 
 	# What BluetoothManager keeps on the main thread.
 	var _ids := IdSource.new()
@@ -175,6 +181,8 @@ class Manager extends Node:
 
 	func _notification(what: int) -> void:
 		if what == NOTIFICATION_PREDELETE:
+			if free_delay_ms > 0:
+				OS.delay_msec(free_delay_ms)
 			# GDBLE's core shutdown: drop the links, leave retained devices unattached.
 			for session in _sessions.values():
 				if session.peripheral != null and session.peripheral.is_linked_to(self):
@@ -709,9 +717,17 @@ class Manager extends Node:
 				copies = 0
 			elif faults.get("double_terminal", &"") == event.operation:
 				copies = 2
+			elif faults.get("delay_terminal", &"") == event.operation:
+				_schedule(int(faults.get("delay_terminal_ms", 0)), _publish_late.bind(event, legacy, state))
+				return
 		for _copy in copies:
 			_emitted += 1
 			_dispatch(event, legacy, state)
+
+	## A terminal event the delay_terminal fault held back.
+	func _publish_late(event: Dictionary, legacy: String, state: Variant) -> void:
+		_emitted += 1
+		_dispatch(event, legacy, state)
 
 	## BluetoothManager.apply_core_event: the caches, the device's callbacks, then the Manager's.
 	func _dispatch(event: Dictionary, legacy: String, state: Variant) -> void:

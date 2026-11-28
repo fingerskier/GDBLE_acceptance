@@ -15,6 +15,7 @@ const AppMode = preload("res://app/app_mode.gd")
 const ExploreMode = preload("res://app/explore_mode.gd")
 const PlaceholderMode = preload("res://app/placeholder_mode.gd")
 const Locale = preload("res://app/locale.gd")
+const CheckCli = preload("res://checks/check_cli.gd")
 const MODES: Array[StringName] = [&"explore", &"checks", &"results"]
 const TITLES: Array[String] = ["Explore", "Checks", "Results"]
 ## The longest that freeing a mode's BluetoothManager can block, in seconds. GDBLE (fork source
@@ -28,6 +29,12 @@ var current: AppMode
 ## func(mode_name: StringName) -> AppMode. Replace it before the shell enters the tree to use
 ## other modes (tests inject fakes).
 var mode_factory: Callable
+## The command line's user arguments, which _ready() parses: with --checks or --suite the shell
+## runs the headless CLI instead of its UI. Tests replace this and run_headless before the shell
+## enters the tree.
+var cli_args := OS.get_cmdline_user_args()
+## func(tree: SceneTree, options: Dictionary): the headless run, which quits with its exit code.
+var run_headless := Callable(CheckCli, &"run_headless")
 ## The budget for one teardown, in seconds: the old mode's shutdown(), then its free. The default
 ## covers a real mode's worst case, 5.1 s, with margin: AppMode.shutdown() waits up to 3 s for its
 ## devices to disconnect, then the free may block for NATIVE_FREE_S. shutdown() may use all of it
@@ -46,6 +53,12 @@ func _init() -> void:
 
 func _ready() -> void:
 	Locale.force_english()
+	# Branch before any UI exists: Explore would start its own BluetoothManager beside the checks'
+	# (spec 7.3).
+	var options := CheckCli.parse(cli_args)
+	if options.mode != "ui":
+		run_headless.call(get_tree(), options)
+		return
 	_build_ui()
 	switch_to(&"explore")
 
