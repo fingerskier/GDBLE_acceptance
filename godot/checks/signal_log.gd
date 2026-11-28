@@ -10,6 +10,7 @@ extends RefCounted
 ## - The connections last as long as the log: freeing it drops them. It connects through Signal,
 ##   so a BleDevice's own disconnect() and is_connected() methods don't get in the way.
 
+const CheckAnalysis = preload("res://checks/analysis.gd")
 const VirtualClock = preload("res://checks/virtual_clock.gd")
 
 ## Every emission recorded, in order: {name: StringName, args: Array, t_ms: int}, with args copied.
@@ -43,6 +44,15 @@ func args_of(signal_name: StringName) -> Array:
 		if entry.name == signal_name:
 			found.append(entry.args)
 	return found
+
+## How many emissions of `signal_name` had `first` as their first argument, such as the
+## characteristic UUID of characteristic_read, or the operation operation_failed names.
+func count(signal_name: StringName, first: Variant) -> int:
+	var total := 0
+	for args: Array in args_of(signal_name):
+		if not args.is_empty() and CheckAnalysis.same_value(args[0], first):
+			total += 1
+	return total
 
 ## The number of arguments `source`'s signal takes, or -1 if it has no such signal.
 func _arity(source: Object, signal_name: StringName) -> int:

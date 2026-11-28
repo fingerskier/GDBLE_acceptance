@@ -13,6 +13,17 @@ const TABLE: Array = [
 	["T03", "res://checks/t/t03_scan_busy.gd"],
 	["T04", "res://checks/t/t04_connect.gd"],
 	["T05", "res://checks/t/t05_discover.gd"],
+	["T06", "res://checks/t/t06_read.gd"],
+	["T07", "res://checks/t/t07_write.gd"],
+	["T08", "res://checks/t/t08_write_without_response.gd"],
+	["T09", "res://checks/t/t09_notify_stream.gd"],
+	["T10", "res://checks/t/t10_indicate.gd"],
+	["T11", "res://checks/t/t11_unsubscribe.gd"],
+	["T12", "res://checks/t/t12_refused_subscribe.gd"],
+	["T13", "res://checks/t/t13_long_value.gd"],
+	["T14", "res://checks/t/t14_mtu_notification.gd"],
+	["T15", "res://checks/t/t15_error_paths.gd"],
+	["T16", "res://checks/t/t16_ambiguous.gd"],
 ]
 
 ## A new instance of every check in TABLE, in table order.

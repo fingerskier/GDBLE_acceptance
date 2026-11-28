@@ -12,6 +12,9 @@ DESCRIPTOR_PERMISSIONS = frozenset({"read", "write"})
 ORIGINS = frozenset({"btleplug", "gdble", "standard"})
 BTLEPLUG_BASE_SUFFIX = "-b5a3-f393-e0a9-e50e24dcca9e"
 BTLEPLUG_EXCEPTION = ("gdble_extras", "dup_notify")
+# The [probes] the acceptance checks need: T15 reads absent_characteristic in the rw service and
+# expects CHARACTERISTIC_NOT_FOUND.
+REQUIRED_PROBES = ("absent_characteristic",)
 _UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 
 
@@ -66,6 +69,8 @@ class Profile:
     services: tuple[Service, ...]
     opcodes: dict[str, dict[str, int]]
     limits: dict[str, int]
+    # UUIDs the profile does not serve, for the checks' error paths.
+    probes: dict[str, str]
 
     def service(self, key: str) -> Service:
         for svc in self.services:
@@ -176,6 +181,26 @@ def _int_table(raw: object, where: str) -> dict[str, int]:
     return dict(raw)
 
 
+def _probes(raw: object, services: tuple[Service, ...]) -> dict[str, str]:
+    """[probes]: UUIDs the checks probe GDBLE's lookups with. Each must be one the profile serves
+    nowhere, as a service, characteristic or descriptor, or the lookup would find it."""
+    if not isinstance(raw, dict):
+        raise ProfileError("probes: must be a table of UUIDs")
+    probes = {key: _uuid(value, f"probes.{key}") for key, value in raw.items()}
+    for key in REQUIRED_PROBES:
+        if key not in probes:
+            raise ProfileError(f"probes: missing {key!r}")
+    served = {svc.uuid for svc in services}
+    for svc in services:
+        for char in svc.characteristics:
+            served.add(char.uuid)
+            served.update(desc.uuid for desc in char.descriptors)
+    for key, uuid in probes.items():
+        if uuid in served:
+            raise ProfileError(f"probes.{key}: the profile serves {uuid}; a probe names what it lacks")
+    return probes
+
+
 def _advertising(raw: dict) -> Advertising:
     where = "advertising"
     return Advertising(
@@ -216,6 +241,7 @@ def loads_profile(text: str) -> Profile:
         services=services,
         opcodes={k: _int_table(v, f"opcodes.{k}") for k, v in opcodes_raw.items()},
         limits=_int_table(_required(raw, "limits", "profile"), "limits"),
+        probes=_probes(_required(raw, "probes", "profile"), services),
     )
 
 

@@ -38,6 +38,12 @@ disconnect_delay_ms = 500
 error_att_code = 0x80
 refused_ccc_att_code = 0xFC
 
+# UUIDs the profile does not serve, for the acceptance checks' error paths (GDScript only; the
+# firmware has no use for them). T15 reads absent_characteristic in the rw service and expects
+# CHARACTERISTIC_NOT_FOUND.
+[probes]
+absent_characteristic = "00000299-b5a3-f393-e0a9-e50e24dcca9e"
+
 [[services]]
 key = "control"
 uuid = "00000001-b5a3-f393-e0a9-e50e24dcca9e"

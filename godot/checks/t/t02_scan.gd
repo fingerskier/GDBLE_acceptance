@@ -76,7 +76,7 @@ func _scan(ctx: CheckContext, found: CheckFindings) -> void:
 func _judge_advertisement(ctx: CheckContext, found: CheckFindings, address: String) -> void:
 	var latest := {}
 	for info in ctx.client.manager.get_discovered_devices():
-		if info is Dictionary and _same_address(info.get("address", ""), address):
+		if info is Dictionary and CheckAnalysis.same_address(info.get("address", ""), address):
 			latest = info
 	if not found.expect(not latest.is_empty(), "get_discovered_devices() does not include %s" % address):
 		return
@@ -88,10 +88,6 @@ func _judge_advertisement(ctx: CheckContext, found: CheckFindings, address: Stri
 func _count_about(signals: SignalLog, signal_name: StringName, address: String) -> int:
 	var count := 0
 	for args: Array in signals.args_of(signal_name):
-		if not args.is_empty() and args[0] is Dictionary and _same_address(args[0].get("address", ""), address):
+		if not args.is_empty() and args[0] is Dictionary and CheckAnalysis.same_address(args[0].get("address", ""), address):
 			count += 1
 	return count
-
-## GDBLE keeps device identities trimmed and lowercase; display addresses may keep their case.
-func _same_address(one, other: String) -> bool:
-	return str(one).strip_edges().to_lower() == other.strip_edges().to_lower()

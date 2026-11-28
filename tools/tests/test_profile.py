@@ -8,9 +8,11 @@ PROFILE_PATH = Path(__file__).resolve().parents[2] / "profile" / "profile.toml"
 BTLEPLUG_SVC = "00000001-b5a3-f393-e0a9-e50e24dcca9e"
 BTLEPLUG_CHR = "00000101-b5a3-f393-e0a9-e50e24dcca9e"
 BTLEPLUG_CHR2 = "00000102-b5a3-f393-e0a9-e50e24dcca9e"
+ABSENT_CHR = "00000299-b5a3-f393-e0a9-e50e24dcca9e"
+PROBES = f'[probes]\nabsent_characteristic = "{ABSENT_CHR}"'
 
 
-def minimal(chars: str, extra_service: str = "", includes: str = "") -> str:
+def minimal(chars: str, extra_service: str = "", includes: str = "", probes: str = PROBES) -> str:
     return f"""
 schema = 1
 name = "x"
@@ -30,6 +32,8 @@ a = 1
 
 [limits]
 b = 1
+
+{probes}
 
 [[services]]
 key = "control"
@@ -136,6 +140,26 @@ class ProfileTest(unittest.TestCase):
                 "refused_ccc_att_code": 0xFC,
             },
         )
+
+    def test_probes(self):
+        # T15 reads absent_characteristic in the rw service and expects CHARACTERISTIC_NOT_FOUND.
+        self.assertEqual(self.p.probes, {"absent_characteristic": ABSENT_CHR})
+        served = {s.uuid for s in self.p.services}
+        served |= {c.uuid for s in self.p.services for c in s.characteristics}
+        self.assertNotIn(ABSENT_CHR, served)
+
+    def test_rejects_bad_probes(self):
+        bad = {
+            "no probes table": "",
+            "no absent_characteristic": "[probes]",
+            "uppercase probe": PROBES.replace(ABSENT_CHR, ABSENT_CHR.upper()),
+            "probe not a string": "[probes]\nabsent_characteristic = 299",
+            "probe the profile serves": PROBES.replace(ABSENT_CHR, BTLEPLUG_CHR),
+            "probe naming a served service": PROBES.replace(ABSENT_CHR, BTLEPLUG_SVC),
+        }
+        for label, probes in bad.items():
+            with self.subTest(label), self.assertRaises(ProfileError):
+                loads_profile(minimal(char("cp", BTLEPLUG_CHR), probes=probes))
 
     def test_minimal_is_valid(self):
         loads_profile(minimal(char("cp", BTLEPLUG_CHR)))

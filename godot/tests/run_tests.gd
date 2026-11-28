@@ -15,8 +15,10 @@ extends SceneTree
 
 const TestCase = preload("res://tests/test_case.gd")
 const TESTS_DIR := "res://tests"
-## The whole run's default limit, in seconds. Raise it as the suite grows, or pass --timeout.
-const RUN_TIMEOUT_S := 60.0
+## The whole run's default limit, in seconds. Raise it as the suite grows, or pass --timeout. A
+## full run took 32–34 s on an Apple-silicon Mac with T06–T16's tests (P3 Task 5), and CI's hosted
+## runners may be slower.
+const RUN_TIMEOUT_S := 120.0
 
 var _tests_dir := TESTS_DIR
 var _run_limit_s := RUN_TIMEOUT_S

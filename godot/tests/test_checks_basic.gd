@@ -29,9 +29,10 @@ const REPEATS := 2
 
 var rig: CheckRig
 
+## The registry starts with T00–T05, in order; later tasks append the checks after them.
 func test_registry_lists_t00_to_t05() -> bool:
-	var checks := CheckRegistry.all()
-	check(_ids(checks) == ["T00", "T01", "T02", "T03", "T04", "T05"], "the registry lists T00–T05 in order: %s" % [_ids(checks)])
+	var checks := CheckRegistry.all().slice(0, 6)
+	check(_ids(checks) == ["T00", "T01", "T02", "T03", "T04", "T05"], "the registry starts with T00–T05, in order: %s" % [_ids(checks)])
 	var shapes := {}
 	for each in checks:
 		shapes[each.id] = [Array(each.requires), each.start_state, each.repeat, each.title.is_empty()]
@@ -332,6 +333,58 @@ func test_signal_log_records_and_lets_go() -> bool:
 	device.connected.emit()
 	return true
 
+## SignalLog.count(): the emissions of a signal whose first argument is a given value, such as a
+## characteristic UUID, or the operation that operation_failed names. A first argument of another
+## type is not that value.
+func test_signal_log_counts_by_first_argument() -> bool:
+	var device := FakeBle.Device.new()
+	var signals := SignalLog.new(VirtualClock.new())
+	signals.listen(device, [&"characteristic_read", &"operation_failed", &"connected"])
+	var uuid := "00000201-b5a3-f393-e0a9-e50e24dcca9e"
+	device.characteristic_read.emit(uuid, PackedByteArray([1]))
+	device.characteristic_read.emit("00000202-b5a3-f393-e0a9-e50e24dcca9e", PackedByteArray([2]))
+	device.characteristic_read.emit(uuid, PackedByteArray([3]))
+	device.operation_failed.emit("read_characteristic", "读取特征值失败: ATT error 0x80")
+	device.connected.emit()
+	check(signals.count(&"characteristic_read", uuid) == 2, "two reads of %s: %d" % [uuid, signals.count(&"characteristic_read", uuid)])
+	check(signals.count(&"operation_failed", "read_characteristic") == 1 and signals.count(&"operation_failed", "subscribe_characteristic") == 0,
+		"operation_failed by the operation it names")
+	check(signals.count(&"characteristic_read", PackedByteArray([1])) == 0, "a value of another type matches nothing")
+	check(signals.count(&"connected", null) == 0, "a signal without arguments has no first one")
+	check(signals.count(&"characteristic_written", uuid) == 0, "nor has a signal it doesn't listen to")
+	return true
+
+## CheckFindings.succeeded_with(): a success with the value the spec wants, such as null, a reason
+## or the bytes a read must give. succeeded_with_bytes(): a success with bytes, as every read has.
+func test_findings_check_values() -> bool:
+	var found := CheckFindings.new()
+	check(found.succeeded_with(_success(null), null, "a subscribe"), "a clean subscribe")
+	check(found.succeeded_with(_success("already_subscribed"), "already_subscribed", "subscribing again"), "the reason the spec wants")
+	check(found.succeeded_with(_success(PackedByteArray([1, 2])), PackedByteArray([1, 2]), "a read"), "the bytes the spec wants")
+	check(found.succeeded_with_bytes(_success(PackedByteArray()), "an empty read"), "no bytes are still bytes")
+	check(found.problems.is_empty() and found.result().passed == true, "none of them is a problem: %s" % [found.problems])
+	var off := CheckFindings.new()
+	check(not off.succeeded_with(_success("already_subscribed"), null, "the first subscribe"), "a reason where none was wanted")
+	check(not off.succeeded_with(_success(PackedByteArray([1, 2])), "already_subscribed", "subscribing"), "bytes where a reason was wanted")
+	check(not off.succeeded_with(_success(PackedByteArray([1, 3])), PackedByteArray([1, 2]), "reading"), "other bytes")
+	check(not off.succeeded_with(_success(PackedByteArray()), PackedByteArray([1]), "reading again"), "no bytes")
+	check(not off.succeeded_with_bytes(_success("text"), "a read"), "a read whose value isn't bytes")
+	var verdict := off.result()
+	check(verdict.error_code == CheckResult.MISMATCH and verdict.detail.get("problems") == PackedStringArray([
+		"the first subscribe gave \"already_subscribed\", not null",
+		"subscribing gave 0102, not \"already_subscribed\"",
+		"reading gave 0103, not 0102",
+		"reading again gave no bytes, not 01",
+		"a read gave \"text\", not bytes",
+	]), "each is a mismatch, with both values: %s" % [verdict.detail])
+	var failing := CheckFindings.new()
+	check(not failing.succeeded_with(_failure("NOT_CONNECTED", "Device is not connected"), null, "unsubscribing"), "a failure")
+	check(not failing.succeeded_with_bytes(_failure("READ_FAILED", "Read failed: ATT error 0x80"), "reading"), "a failed read")
+	verdict = failing.result()
+	check(verdict.error_code == "NOT_CONNECTED" and verdict.detail.get("problems", []).size() == 2
+		and verdict.detail.get("errors", {}).has("reading"), "each failure is noted with its code: %s" % [verdict.detail])
+	return true
+
 func test_findings_make_the_verdict() -> bool:
 	var clean := CheckFindings.new()
 	clean.detail["seen"] = 1
@@ -362,6 +415,10 @@ func test_findings_make_the_verdict() -> bool:
 func _failure(code: String, message: String) -> Dictionary:
 	return {"ok": false, "id": 1, "phase": &"failed", "value": null, "event": {},
 		"error": {"code": code, "message": message, "retryable": false, "details": {}}}
+
+func _success(value) -> Dictionary:
+	return {"ok": true, "id": 1, "phase": &"succeeded", "value": value, "event": {},
+		"error": {"code": "", "message": "", "retryable": false, "details": {}}}
 
 ## A has_feature stand-in that has exactly `tags`.
 func _features(tags: Array) -> Callable:

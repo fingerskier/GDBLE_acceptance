@@ -7,6 +7,7 @@ extends "res://checks/acceptance_check.gd"
 ## again gives "already_connected", and the Manager's connect_device() alias returns the handle
 ## get_device() does. T04 leaves the peripheral connected; the next preparation resets it.
 
+const CheckAnalysis = preload("res://checks/analysis.gd")
 const CheckFindings = preload("res://checks/check_findings.gd")
 const SignalLog = preload("res://checks/signal_log.gd")
 
@@ -47,7 +48,7 @@ func _connect(ctx: CheckContext, found: CheckFindings, address: String) -> bool:
 		"the connect reported %s, as if the peripheral had stayed connected" % [linked.event.get("data")])
 	var order := []
 	for entry: Dictionary in signals.entries:
-		if entry.name == &"connected" or _same_address(entry.args[0], address):
+		if entry.name == &"connected" or CheckAnalysis.same_address(entry.args[0], address):
 			order.append(entry.name)
 	found.detail["connect_signals"] = order
 	found.expect(order == CONNECT_SIGNALS, "the connect emitted %s, not %s" % [order, CONNECT_SIGNALS])
@@ -72,10 +73,6 @@ func _agree(ctx: CheckContext, found: CheckFindings, address: String, handle) ->
 	if not found.expect(handle != null and handle == manager.get_device(address), "get_device() is not the handle the connect returned"):
 		return
 	found.expect(handle.is_connected(), "is_connected() is false after connect/succeeded")
-	found.expect(_same_address(handle.get_address(), address), "get_address() is %s, not %s" % [handle.get_address(), address])
+	found.expect(CheckAnalysis.same_address(handle.get_address(), address), "get_address() is %s, not %s" % [handle.get_address(), address])
 	found.expect(handle.get_name() == ctx.name, "get_name() is %s, not %s" % [handle.get_name(), ctx.name])
 	found.expect(manager.get_connected_devices().has(handle), "get_connected_devices() does not include the device")
-
-## GDBLE keeps device identities trimmed and lowercase; display addresses may keep their case.
-func _same_address(one, other: String) -> bool:
-	return str(one).strip_edges().to_lower() == other.strip_edges().to_lower()

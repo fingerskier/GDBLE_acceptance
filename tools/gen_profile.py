@@ -247,6 +247,13 @@ def render_gdscript(profile: Profile) -> str:
         out.append("\t},")
     out += ["}", "", "const LIMITS: Dictionary = {"]
     out += [f"\t{_s(k)}: {v}," for k, v in profile.limits.items()]
+    out += [
+        "}",
+        "",
+        "# UUIDs the profile does not serve, for the checks' error paths.",
+        "const PROBES: Dictionary = {",
+    ]
+    out += [f"\t{_s(k)}: {_s(v)}," for k, v in profile.probes.items()]
     out += ["}", ""]
     return "\n".join(out)
 

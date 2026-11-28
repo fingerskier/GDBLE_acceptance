@@ -14,6 +14,33 @@ func test_write_log() -> bool:
 	check(log == {"count": 0x134, "last_seq": 7, "out_of_order": 2}, "write log decodes: %s" % [log])
 	return true
 
+## The checks hold what GDBLE reported against what the spec wants. `==` is a script error between
+## types it can't compare, so same_value() finds them unequal instead. same_address() compares
+## device identities as GDBLE keeps them. (M4-5: shared, not copied into each check.)
+func test_same_value_and_address() -> bool:
+	check(CheckAnalysis.same_value(PackedByteArray([1, 2]), PackedByteArray([1, 2])), "equal bytes")
+	check(not CheckAnalysis.same_value(PackedByteArray([1, 2]), PackedByteArray([1, 3])), "other bytes")
+	check(not CheckAnalysis.same_value(PackedByteArray([1, 2]), "already_subscribed"), "bytes are not a reason")
+	check(not CheckAnalysis.same_value({"a": 1}, "a") and not CheckAnalysis.same_value(3, "3"), "values of other types are unequal")
+	check(CheckAnalysis.same_value(null, null) and not CheckAnalysis.same_value(null, "already_subscribed")
+		and not CheckAnalysis.same_value("already_subscribed", null), "null equals only null")
+	check(CheckAnalysis.same_value("already_subscribed", &"already_subscribed"), "a String and a StringName of the same text")
+	check(CheckAnalysis.same_value([1, "x"], [1, "x"]) and CheckAnalysis.same_value({"k": 1}, {"k": 1}), "arrays and dictionaries by value")
+	check(CheckAnalysis.same_address("AA:BB:CC:DD:EE:01", " aa:bb:cc:dd:ee:01 "), "an address in another case, with spaces")
+	check(not CheckAnalysis.same_address("AA:BB:CC:DD:EE:01", "AA:BB:CC:DD:EE:02"), "another device")
+	return true
+
+## first_difference() says where a long value or payload first went wrong (T13, T14), where
+## printing both would fill a results line with a kilobyte of hex.
+func test_first_difference() -> bool:
+	var written := PackedByteArray([0, 1, 2, 3])
+	check(CheckAnalysis.first_difference(written, PackedByteArray([0, 1, 2, 3])) == -1, "equal bytes have none")
+	check(CheckAnalysis.first_difference(written, PackedByteArray([0, 1, 9, 3])) == 2, "the first byte that differs")
+	check(CheckAnalysis.first_difference(written, PackedByteArray([0, 1])) == 2
+		and CheckAnalysis.first_difference(PackedByteArray([0, 1]), written) == 2, "a prefix differs where it ends")
+	check(CheckAnalysis.first_difference(PackedByteArray(), written) == 0, "no bytes differ at once")
+	return true
+
 func test_advert_default_and_alternate() -> bool:
 	check(CheckAnalysis.match_advert(_advert()).is_empty(), "the default set matches: %s" % [CheckAnalysis.match_advert(_advert())])
 	var alternate := _advert(true)

@@ -1,8 +1,9 @@
 class_name CheckAnalysis
 extends RefCounted
-## Pure, static helpers the acceptance checks judge a peripheral with: advertisement matching,
-## GATT comparison against the profile, and the decoding of the write log and notify stream.
-## Every UUID, value and flag comes from ProfileGen; nothing here depends on a device or a clock.
+## Pure, static helpers the acceptance checks judge a peripheral with: comparing values and
+## addresses, advertisement matching, GATT comparison against the profile, and the decoding of the
+## write log and notify stream. Every UUID, value and flag comes from ProfileGen; nothing here
+## depends on a device or a clock.
 
 const ProfileGen = preload("res://checks/profile_gen.gd")
 
@@ -11,6 +12,27 @@ const GATT_SERVICE := "00001801-0000-1000-8000-00805f9b34fb"
 const PROPERTY_FLAGS: Array[String] = ["read", "write", "write_without_response", "notify", "indicate"]
 
 static var _uuid_pattern: RegEx
+
+## Whether two values GDBLE reported are equal. `==` is a script error between types it can't
+## compare (a PackedByteArray and a String, say), so values of different types are unequal; a
+## String and a StringName of the same text are equal.
+static func same_value(one: Variant, other: Variant) -> bool:
+	var texts := (one is String or one is StringName) and (other is String or other is StringName)
+	return (texts or typeof(one) == typeof(other)) and one == other
+
+## Whether two addresses name the same device: GDBLE keeps device identities trimmed and
+## lowercase, while display addresses may keep their case.
+static func same_address(one: Variant, other: Variant) -> bool:
+	return str(one).strip_edges().to_lower() == str(other).strip_edges().to_lower()
+
+## The first index at which `one` and `other` differ, or -1 when they are equal. Where one is the
+## other's start, that is where the shorter ends.
+static func first_difference(one: PackedByteArray, other: PackedByteArray) -> int:
+	var shorter := mini(one.size(), other.size())
+	for index in shorter:
+		if one[index] != other[index]:
+			return index
+	return -1 if one.size() == other.size() else shorter
 
 ## The little-endian u32 at `offset`, or 0 if the data is too short.
 static func u32_le(data: PackedByteArray, offset := 0) -> int:

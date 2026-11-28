@@ -33,6 +33,11 @@ const ProfileGen = preload("res://checks/profile_gen.gd")
 const _CheckContext = preload("res://checks/check_context.gd")
 
 const PERIPHERAL_NOT_FOUND := "PERIPHERAL_NOT_FOUND"
+## The checks' stream (spec 7.5: T09, T11, T22): a sample every STREAM_INTERVAL_MS, STREAM_LEN bytes
+## each, so STREAM_HZ samples a second. start_stream() starts it.
+const STREAM_INTERVAL_MS := 50
+const STREAM_LEN := 20
+const STREAM_HZ := 1000.0 / STREAM_INTERVAL_MS
 
 ## The client of the session's manager, or null until a helper makes one.
 var client: BleClient
@@ -181,6 +186,11 @@ func btleplug(op: StringName, args := PackedByteArray()) -> Dictionary:
 ## gdble_extras/gdble_control of `device`.
 func gdble(op: StringName, args := PackedByteArray()) -> Dictionary:
 	return await _command("gdble", op, args, "gdble_extras/gdble_control")
+
+## gdble's stream_start, with its arguments as spec 6.3 lays them out: the interval in ms as a
+## little-endian u16, then the sample length in bytes. The checks' stream by default.
+func start_stream(interval_ms := STREAM_INTERVAL_MS, length := STREAM_LEN) -> Dictionary:
+	return await gdble(&"stream_start", PackedByteArray([interval_ms & 0xFF, (interval_ms >> 8) & 0xFF, length]))
 
 ## A repeat's preparation (spec 7.4): drop_subscriptions() (R-P3-20), ensure_connected(), then
 ## btleplug reset_state and gdble stream_stop. Returns the first failure, or the last write's

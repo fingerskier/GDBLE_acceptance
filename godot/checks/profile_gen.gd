@@ -203,3 +203,8 @@ const LIMITS: Dictionary = {
 	"error_att_code": 128,
 	"refused_ccc_att_code": 252,
 }
+
+# UUIDs the profile does not serve, for the checks' error paths.
+const PROBES: Dictionary = {
+	"absent_characteristic": "00000299-b5a3-f393-e0a9-e50e24dcca9e",
+}

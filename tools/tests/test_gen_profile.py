@@ -175,6 +175,20 @@ class GenProfileTest(unittest.TestCase):
         block = text.split('"gdble_extras/dup_notify"', 1)[1].split("}", 1)[0]
         self.assertIn('"uuid": "00000301-b5a3-f393-e0a9-e50e24dcca9e"', block)
 
+    def test_gdscript_probes(self):
+        # T15 takes the characteristic UUID it expects CHARACTERISTIC_NOT_FOUND for from ProfileGen,
+        # never from the check. The firmware serves no probe, so its outputs carry none.
+        absent = "00000299-b5a3-f393-e0a9-e50e24dcca9e"
+        self.assertIn(
+            f'\nconst PROBES: Dictionary = {{\n\t"absent_characteristic": "{absent}",\n}}\n',
+            render_gdscript(self.profile),
+        )
+        self.assertNotIn("00000299", render_gatt(self.profile).lower())
+        self.assertNotIn("PROBE", render_values_header(self.profile))
+        moved = "00000298-b5a3-f393-e0a9-e50e24dcca9e"
+        profile = edited_profile((f'absent_characteristic = "{absent}"', f'absent_characteristic = "{moved}"'))
+        self.assertIn(f'\t"absent_characteristic": "{moved}",', render_gdscript(profile))
+
     def test_gdscript_service_primary_and_origin(self):
         # P3 needs these for rulings R16 (a secondary service may be absent) and R2 (a
         # standard service may serve more characteristics than the profile lists).

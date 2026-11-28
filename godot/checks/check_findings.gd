@@ -9,6 +9,7 @@ extends RefCounted
 ##   error dictionary by stage.
 ## A check makes one per run, so nothing carries over between repeats.
 
+const CheckAnalysis = preload("res://checks/analysis.gd")
 const CheckResult = preload("res://checks/check_result.gd")
 
 var detail := {}
@@ -48,11 +49,34 @@ func failed_with(outcome: Dictionary, expected: String, stage: String) -> bool:
 	_note_error(outcome, stage, ", not %s" % expected)
 	return false
 
+## Whether `outcome` succeeded with `value`, as the spec wants of `stage`: null, a reason such as
+## "already_subscribed", or the bytes a read must give. A failure is noted as succeeded() notes
+## it, and another value as a mismatch.
+func succeeded_with(outcome: Dictionary, value: Variant, stage: String) -> bool:
+	if not succeeded(outcome, stage):
+		return false
+	var got: Variant = outcome.get("value")
+	return expect(CheckAnalysis.same_value(got, value), "%s gave %s, not %s" % [stage, _shown(got), _shown(value)])
+
+## Whether `outcome` succeeded with bytes, as a read must. A failure is noted as succeeded() notes
+## it, and any other value as a mismatch.
+func succeeded_with_bytes(outcome: Dictionary, stage: String) -> bool:
+	if not succeeded(outcome, stage):
+		return false
+	var got: Variant = outcome.get("value")
+	return expect(got is PackedByteArray, "%s gave %s, not bytes" % [stage, _shown(got)])
+
 func result() -> CheckResult:
 	if problems.is_empty():
 		return CheckResult.ok(detail)
 	detail["problems"] = problems
 	return CheckResult.fail(CheckResult.MISMATCH if code.is_empty() else code, detail)
+
+## `value` for a problem line: bytes in hex, anything else as GDScript writes it.
+func _shown(value: Variant) -> String:
+	if value is PackedByteArray:
+		return "no bytes" if value.is_empty() else value.hex_encode()
+	return var_to_str(value)
 
 func _note_error(outcome: Dictionary, stage: String, expectation: String) -> void:
 	var error: Dictionary = outcome.get("error", {})
