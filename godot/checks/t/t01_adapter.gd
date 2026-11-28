@@ -54,7 +54,7 @@ func run(ctx: CheckContext) -> CheckResult:
 
 ## What results keep of an adapter info: {name, address_present, address_null}, never the address.
 ## A value that is no dictionary has neither.
-static func adapter_summary(info: Variant) -> Dictionary:
+func adapter_summary(info: Variant) -> Dictionary:
 	var adapter: Dictionary = info if info is Dictionary else {}
 	return {"name": adapter.get("name"), "address_present": adapter.has("address"),
 		"address_null": typeof(adapter.get("address")) == TYPE_NIL}

@@ -72,9 +72,9 @@ func test_summary_bar_is_judged_per_session() -> bool:
 
 ## FW-4: ResultsMode and tools/summarize.py agree on one mixed file: sessions, lines from before
 ## sessions, manual lines, T21's cycles and every kind of skip. The file and its summary are
-## tools/tests/fixtures/results_mixed*.{jsonl,json}, which tools/tests/test_summarize.py checks too.
+## res://tests/fixtures/results_mixed*.{jsonl,json}, which tools/tests/test_summarize.py checks too.
 func test_summary_matches_the_shared_fixture() -> bool:
-	var fixtures := ProjectSettings.globalize_path("res://").path_join("../tools/tests/fixtures").simplify_path()
+	var fixtures := "res://tests/fixtures"
 	var lines := []
 	for text in FileAccess.get_file_as_string(fixtures.path_join("results_mixed.jsonl")).split("\n", false):
 		lines.append(JSON.parse_string(text))

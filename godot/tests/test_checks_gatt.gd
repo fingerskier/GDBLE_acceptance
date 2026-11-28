@@ -186,10 +186,10 @@ func test_t09_records_a_notification_overflow() -> bool:
 	check(summary == {"T09": _entry(0, 1, 0, CheckResult.MISMATCH)}, "T09 failed: %s" % [summary])
 	var lines := rig.lines()
 	var detail: Dictionary = lines[0].detail if not lines.is_empty() else {}
-	var failures: Array = detail.get("notification_failures", [])
-	check(failures.size() == 1 and failures[0].get("code") == "EVENT_OVERFLOW"
-		and failures[0].get("message") == "Event buffer overflow: outbound_notifications"
-		and failures[0].get("at_ms", -1.0) >= 0.0 and failures[0].get("at_ms", INF) <= T09.COLLECT_S * 1000.0,
+	var stops: Array = detail.get("notification_failures", [])
+	check(stops.size() == 1 and stops[0].get("code") == "EVENT_OVERFLOW"
+		and stops[0].get("message") == "Event buffer overflow: outbound_notifications"
+		and stops[0].get("at_ms", -1.0) >= 0.0 and stops[0].get("at_ms", INF) <= T09.COLLECT_S * 1000.0,
 		"the overflow, within the window: %s" % [detail])
 	check(detail.get("stream", {}).get("ok") == false and detail.get("stream", {}).get("count", 999) <= 100,
 		"the samples stopped with it: %s" % [detail.get("stream")])

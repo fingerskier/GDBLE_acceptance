@@ -7,10 +7,11 @@ from pathlib import Path
 
 from tools.summarize import main, read_lines, summarize
 
-FIXTURES = Path(__file__).resolve().parent / "fixtures"
 # One results file with sessions, lines from before sessions, manual lines and every kind of skip,
 # and its summary. godot/tests/test_results_mode.gd summarizes the same file with ResultsMode and
-# must get the same summary (FW-4).
+# must get the same summary (FW-4). They live in the Godot project, so its tests read them inside
+# res://.
+FIXTURES = Path(__file__).resolve().parents[2] / "godot" / "tests" / "fixtures"
 MIXED = FIXTURES / "results_mixed.jsonl"
 MIXED_SUMMARY = FIXTURES / "results_mixed_summary.json"
 

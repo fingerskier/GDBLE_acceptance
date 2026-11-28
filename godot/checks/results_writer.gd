@@ -43,7 +43,7 @@ var refused := 0
 var failed := 0
 var last_error := ""
 ## detail.session of the lines written from now on: new_session() at first, a new one per run().
-var session := new_session()
+var session := _ResultsWriter.new_session()
 
 ## `results_path` may be relative to the working directory (the project under --path).
 func _init(results_path: String, results_meta: Dictionary) -> void:
