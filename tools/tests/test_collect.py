@@ -1,12 +1,16 @@
 import json
+import socket
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
 from pathlib import Path
+from unittest import mock
 
-from tools.collect import main, make_server
+from tools import collect
+from tools.collect import Handler, main, make_server
 
 COMMIT = "0123456789abcdef"
 
@@ -39,6 +43,20 @@ class CollectorTests(unittest.TestCase):
 
     def written(self):
         return sorted(path for path in self.out.rglob("*") if path.is_file())
+
+    def raw(self, head: bytes, body: bytes, close_write: bool = True, wait_s: float = 5.0) -> bytes:
+        """Sends a POST /results as raw bytes, `head` holding its headers, and returns what the
+        collector answered before it closed the connection. Without close_write the client keeps
+        the connection open, as a stalled upload would."""
+        request = b"POST /results HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Platform-Label: macos-arm64\r\n" + head + b"\r\n" + body
+        with socket.create_connection(("127.0.0.1", self.server.server_address[1]), timeout=wait_s) as sock:
+            sock.sendall(request)
+            if close_write:
+                sock.shutdown(socket.SHUT_WR)
+            reply = b""
+            while chunk := sock.recv(65536):
+                reply += chunk
+            return reply
 
     def test_post_writes_file(self):
         body = result_line("T05", 1) + "\n" + result_line("T05", 2, False) + "\n"
@@ -99,6 +117,66 @@ class CollectorTests(unittest.TestCase):
                 status, _ = self.post(result_line(), label)
                 self.assertEqual(400, status)
                 self.assertEqual([], self.written())
+
+    def test_short_body_is_rejected(self):
+        """FW-12 (Codex CX9): an upload that ends before its Content-Length writes nothing."""
+        body = (result_line("T05", 1) + "\n" + result_line("T05", 2) + "\n").encode("utf-8")
+        reply = self.raw(b"Content-Length: %d\r\n" % (len(body) + 100), body)
+        self.assertTrue(reply.startswith(b"HTTP/1.0 400 "), reply)
+        self.assertIn(b"the body ended after", reply)
+        self.assertEqual([], self.written())
+
+    def test_content_length_must_be_ascii_digits(self):
+        """FW-12 (M7-5): "²" passes str.isdigit() but not int(); it is a 400, and the collector
+        goes on serving."""
+        for length in ("²".encode("latin-1"), b"12a", b"-5"):
+            with self.subTest(length=length):
+                reply = self.raw(b"Content-Length: " + length + b"\r\n", result_line().encode("utf-8"))
+                self.assertTrue(reply.startswith(b"HTTP/1.0 400 "), reply)
+                self.assertIn(b"ASCII digits", reply)
+                self.assertEqual([], self.written())
+        reply = self.raw(b"", result_line().encode("utf-8"))
+        self.assertTrue(reply.startswith(b"HTTP/1.0 411 "), reply)
+        self.assertEqual((201, {"lines": 1, "added": 1}), self.post(result_line()))
+
+    def test_stalled_upload_is_dropped(self):
+        """FW-12 (Codex CX7): every connection has a read timeout, Handler.timeout, so one that
+        stops sending is dropped, without a reply and without writing what came. (The test shortens
+        the timeout to see it happen.)"""
+        self.assertEqual(collect.READ_TIMEOUT_S, Handler.timeout)
+        self.assertTrue(0 < Handler.timeout <= 60, Handler.timeout)
+        body = (result_line() + "\n").encode("utf-8")
+        with mock.patch.object(Handler, "timeout", 0.5):
+            started = time.monotonic()
+            try:
+                reply = self.raw(b"Content-Length: %d\r\n" % (len(body) + 100), body, close_write=False, wait_s=3.0)
+            except TimeoutError:
+                self.fail("the collector kept the stalled connection open for 3 s")
+            elapsed = time.monotonic() - started
+        self.assertEqual(b"", reply)
+        self.assertLess(elapsed, 2.5)
+        self.assertEqual([], self.written())
+
+    def test_target_over_the_cap_is_refused(self):
+        """FW-12 (Codex CX8): the dedupe reads the target whole, so a target over MAX_TARGET_BYTES
+        gets 507 and nothing is added; a smaller one is still collected."""
+        first = result_line("T05", 1) + "\n"
+        with mock.patch.object(collect, "MAX_TARGET_BYTES", len(first.encode("utf-8")) + 10):
+            self.assertEqual((201, {"lines": 1, "added": 1}), self.post(first))
+            self.assertEqual((201, {"lines": 1, "added": 1}), self.post(result_line("T05", 2) + "\n"))
+            before = self.written()[0].read_bytes()
+            status, payload = self.post(result_line("T05", 3) + "\n")
+            self.assertEqual(507, status)
+            self.assertIn("move it aside", payload["error"])
+            self.assertEqual(before, self.written()[0].read_bytes())
+
+    def test_a_stored_bare_cr_still_dedupes(self):
+        """FW-12 (M7-9): a bare CR is JSON whitespace, so a line may hold one. Read back with
+        universal newlines it split in two, and every re-send added it again."""
+        line = '{"check": "T05",\r"run": 1, "pass": true, "addon": {"source_commit": "%s"}}' % COMMIT
+        self.assertEqual((201, {"lines": 1, "added": 1}), self.post(line + "\n"))
+        self.assertEqual((201, {"lines": 1, "added": 0}), self.post(line + "\n"))
+        self.assertEqual((line + "\n").encode("utf-8"), self.written()[0].read_bytes())
 
     def test_get_health(self):
         with urllib.request.urlopen(self.base + "/") as reply:

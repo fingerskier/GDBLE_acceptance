@@ -16,6 +16,11 @@ Phones can't write into the repo, so the app's Results screen POSTs a results fi
         The date is the UTC date of the POST; commit7 is the first line's addon.source_commit[:7],
         or "unknown" when that is missing, null or not alphanumeric (it names a file).
         Repeated POSTs append to the same file, by the rule above.
+        The body must come whole: Content-Length is required (411), must be ASCII digits (400) and
+        at most MAX_BODY_BYTES (413), and a body that ends before it is a 400 with nothing written.
+        A connection that sends nothing for READ_TIMEOUT_S seconds is dropped, without a reply.
+        The dedupe reads the target file whole, so a target over MAX_TARGET_BYTES (64 MiB) is
+        refused with 507, nothing written: move it aside, and the next POST starts a new one.
     GET /           200 ok
 
 The collector has no authentication: run it on a trusted LAN only.
@@ -40,6 +45,12 @@ UNKNOWN_COMMIT = "unknown"
 COMMIT_LENGTH = 7
 # A full run is a few hundred lines of about 1 KiB; this is far above that.
 MAX_BODY_BYTES = 16 * 1024 * 1024
+# The largest target file a POST still reads for its dedupe, which holds it in memory under the
+# lock: some thousands of runs, so far above what a bench session collects.
+MAX_TARGET_BYTES = 64 * 1024 * 1024
+# How long a connection may send nothing (each read of the request, its body included) before it
+# is dropped, so stalled uploads don't hold handler threads.
+READ_TIMEOUT_S = 30.0
 
 
 class RejectedUpload(Exception):
@@ -91,6 +102,15 @@ def target_path(out_root: Path, label: str, first_line: dict, today: datetime.da
     return out_root / label / f"{today.isoformat()}-{commit_of(first_line)}.jsonl"
 
 
+def stored_lines(path: Path) -> set[str]:
+    """The lines of a target file, for the dedupe: split on "\\n" only, as they were written, so a
+    stored line with a bare CR inside still matches its re-send."""
+    if not path.exists():
+        return set()
+    with path.open("r", encoding="utf-8", newline="") as handle:
+        return set(handle.read().split("\n"))
+
+
 class CollectorServer(http.server.ThreadingHTTPServer):
     """Holds the output folder, and a lock so concurrent POSTs append whole uploads."""
 
@@ -113,6 +133,9 @@ class CollectorServer(http.server.ThreadingHTTPServer):
 
 class Handler(http.server.BaseHTTPRequestHandler):
     server: CollectorServer
+    # StreamRequestHandler applies it to the connection: a read that waits longer raises
+    # TimeoutError, and BaseHTTPRequestHandler drops the connection.
+    timeout = READ_TIMEOUT_S
 
     def do_GET(self) -> None:
         if self.path == "/":
@@ -132,7 +155,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             path = target_path(self.server.out_root, label, lines[0][1], datetime.datetime.now(datetime.timezone.utc).date())
             with self.server.write_lock:
                 path.parent.mkdir(parents=True, exist_ok=True)
-                known = set(path.read_text(encoding="utf-8").split("\n")) if path.exists() else set()
+                if path.exists() and path.stat().st_size > MAX_TARGET_BYTES:
+                    raise RejectedUpload(507, f"{path.name} is over {MAX_TARGET_BYTES} bytes; move it aside to collect into a new file")
+                known = stored_lines(path)
                 fresh = []
                 for text, _parsed in lines:
                     if text not in known:
@@ -146,12 +171,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self._reply_json(rejected.status, {"error": rejected.reason})
 
     def _read_body(self) -> bytes:
-        length = self.headers.get("Content-Length", "")
-        if not length.isdigit():
+        length = self.headers.get("Content-Length", "").strip()
+        if not length:
             raise RejectedUpload(411, "Content-Length is required")
-        if int(length) > MAX_BODY_BYTES:
+        # str.isdigit() also takes digits such as "²", which int() refuses.
+        if not (length.isascii() and length.isdigit()):
+            raise RejectedUpload(400, "Content-Length must be ASCII digits")
+        size = int(length)
+        if size > MAX_BODY_BYTES:
             raise RejectedUpload(413, f"the body is over {MAX_BODY_BYTES} bytes")
-        return self.rfile.read(int(length))
+        body = self.rfile.read(size)
+        if len(body) < size:
+            raise RejectedUpload(400, f"the body ended after {len(body)} of its {size} bytes")
+        return body
 
     def _reply_json(self, status: int, payload: dict) -> None:
         self._reply(status, json.dumps(payload).encode("utf-8"), "application/json")
