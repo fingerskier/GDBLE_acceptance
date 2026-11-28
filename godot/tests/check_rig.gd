@@ -1,9 +1,10 @@
 extends RefCounted
-## A checks session for tests that run real checks (plan Tasks 4–6): a VirtualClock at TIME_SCALE,
-## one FakeBle peripheral named ProfileGen.NAME, a host node under the root, a CheckContext whose
-## manager_factory makes FakeBle managers, a CheckRunner and a ResultsWriter. It notes every manager
-## it makes and samples FakeBle.Manager.live_count on every frame and whenever a node enters the
-## tree, so finish() can report a manager that outlived the session or had company (R-P3-7).
+## A checks session for tests that run real checks (plan Tasks 4–6): a VirtualClock at TIME_SCALE
+## or the test's own scale, one FakeBle peripheral named ProfileGen.NAME, a host node under the
+## root, a CheckContext whose manager_factory makes FakeBle managers, a CheckRunner and a
+## ResultsWriter. It notes every manager it makes and samples FakeBle.Manager.live_count on every
+## frame and whenever a node enters the tree, so finish() can report a manager that outlived the
+## session or had company (R-P3-7).
 ## (tests/test_check_runner.gd keeps its own rig, with the probes its runner tests need.)
 
 const CheckContext = preload("res://checks/check_context.gd")
@@ -14,6 +15,10 @@ const ProfileGen = preload("res://checks/profile_gen.gd")
 const FakeBle = preload("res://tests/fakes/fake_ble.gd")
 
 const ADDRESS := "AA:BB:CC:DD:EE:01"
+## The default time scale. FakeBle runs its steps, and delivers their events, once a frame, so a
+## frame lasts its real length times the time scale in virtual time: about 350 ms here, about 1.7 s
+## on a machine whose frames take 34 ms. A test that counts requests against a check's timeout, or
+## times values that arrive in a frame's batch, takes a lower scale (R-P3-27).
 const TIME_SCALE := 50.0
 const RESULTS_DIR := "user://test_checks"
 
@@ -35,11 +40,11 @@ var _tree: SceneTree
 var _on_frame: Callable
 var _on_node: Callable
 
-## A session whose results go to RESULTS_DIR/<label>.jsonl.
-func _init(label: String) -> void:
+## A session whose results go to RESULTS_DIR/<label>.jsonl, its clock at `time_scale`.
+func _init(label: String, time_scale := TIME_SCALE) -> void:
 	_tree = Engine.get_main_loop() as SceneTree
 	clock = VirtualClock.new()
-	clock.time_scale = TIME_SCALE
+	clock.time_scale = time_scale
 	peripherals = [FakeBle.Peripheral.new(ProfileGen.NAME, ADDRESS, clock)]
 	host = Node.new()
 	host.name = "CheckRig"

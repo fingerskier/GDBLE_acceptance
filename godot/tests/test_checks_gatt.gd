@@ -26,6 +26,15 @@ const T16 = preload("res://checks/t/t16_ambiguous.gd")
 
 ## Repeats per check in the pass tests: a second repeat shows the first left the session fit.
 const REPEATS := 2
+## Time scales for the tests that a long frame could otherwise decide (R-P3-27). FakeBle answers
+## one request a frame and a frame lasts its real length times the scale in virtual time (see
+## CheckRig.TIME_SCALE), so on a machine whose frames take 34 ms T08's 51 requests take about 86 of
+## its 90 virtual seconds at the default scale; at REQUESTS_TIME_SCALE they take about 18, and cost
+## no more real time. A stream's samples are timed as each frame's batch arrives, which raises
+## T09's measured rate by a frame's share of its 30 s window: 5.6 % at the default scale, 2.8 % at
+## STREAM_TIME_SCALE.
+const REQUESTS_TIME_SCALE := 10.0
+const STREAM_TIME_SCALE := 25.0
 ## Spec 7.5's names of T06–T16.
 const TITLES := {
 	"T06": "Read", "T07": "Write with response", "T08": "Write without response", "T09": "Notify stream",
@@ -107,7 +116,7 @@ func test_t07_writes_and_reads_back() -> bool:
 	return true
 
 func test_t08_logs_every_write_in_order() -> bool:
-	rig = CheckRig.new("t08")
+	rig = CheckRig.new("t08", REQUESTS_TIME_SCALE)
 	var summary: Dictionary = await rig.run([T08.new()], REPEATS)
 	check(summary == {"T08": _entry(REPEATS, REPEATS, 0, "")}, "T08 passed every repeat: %s\n%s" % [summary, _problems()])
 	for line in rig.lines():
@@ -117,7 +126,7 @@ func test_t08_logs_every_write_in_order() -> bool:
 
 ## A write without response lost on the air has no ATT response to say so: only the write log tells.
 func test_t08_fails_when_a_write_is_lost() -> bool:
-	rig = CheckRig.new("t08_fail")
+	rig = CheckRig.new("t08_fail", REQUESTS_TIME_SCALE)
 	rig.faults["wwr_drop_one"] = true
 	var summary: Dictionary = await rig.run([T08.new()], 1)
 	check(summary == {"T08": _entry(0, 1, 0, CheckResult.MISMATCH)}, "T08 failed: %s" % [summary])
@@ -128,7 +137,7 @@ func test_t08_fails_when_a_write_is_lost() -> bool:
 	return true
 
 func test_t09_streams_at_twenty_hertz() -> bool:
-	rig = CheckRig.new("t09")
+	rig = CheckRig.new("t09", STREAM_TIME_SCALE)
 	var summary: Dictionary = await rig.run([T09.new()], REPEATS)
 	check(summary == {"T09": _entry(REPEATS, REPEATS, 0, "")}, "T09 passed every repeat: %s\n%s" % [summary, _problems()])
 	for line in rig.lines():
@@ -152,16 +161,22 @@ func test_t09_fails_on_dropped_samples() -> bool:
 	await _finish()
 	return true
 
-## R-P3-10: the late sample is number 40, so it falls inside collect()'s window at time_scale 50.
+## R-P3-27 (superseding R-P3-10's 40): the late sample is the one sent half-way through T09's
+## collect window, so the swap falls inside it however long a frame takes.
 func test_t09_fails_on_a_reordered_sample() -> bool:
 	rig = CheckRig.new("t09_reorder")
-	rig.faults["stream_reorder_at"] = 40
+	# Sequence numbers count stream periods from the subscribe, and the window opens a few frames
+	# later, so the middle of the window is about this many periods in.
+	var mid_window := roundi(T09.COLLECT_S / 2.0 * 1000.0 / CheckContext.STREAM_INTERVAL_MS)
+	rig.faults["stream_reorder_at"] = mid_window
 	var summary: Dictionary = await rig.run([T09.new()], 1)
 	check(summary == {"T09": _entry(0, 1, 0, CheckResult.MISMATCH)}, "T09 failed: %s" % [summary])
 	var lines := rig.lines()
 	var stream: Dictionary = lines[0].detail.get("stream", {}) if not lines.is_empty() else {}
 	check(stream.get("ok") == false and stream.get("reordered") == 1.0 and stream.get("gaps") == 0.0 and stream.get("duplicates") == 0.0,
 		"one reordered sample, and neither a gap nor a duplicate: %s" % [stream])
+	check(stream.get("first_seq", mid_window) < mid_window and stream.get("last_seq", 0) > mid_window + 1,
+		"sample %d is well inside the window: %s" % [mid_window, stream])
 	await _finish()
 	return true
 
@@ -279,7 +294,7 @@ func test_t16_fails_when_the_ambiguity_is_accepted() -> bool:
 ## for the next (T15 its link down), no subscription is left over, and every request got exactly
 ## one terminal event, as T20 will require.
 func test_t06_to_t16_share_a_session() -> bool:
-	rig = CheckRig.new("gatt_session")
+	rig = CheckRig.new("gatt_session", STREAM_TIME_SCALE) # It runs T08 and T09 too.
 	var checks := [T06.new(), T07.new(), T08.new(), T09.new(), T10.new(), T11.new(), T12.new(), T13.new(), T14.new(),
 		T15.new(), T16.new()]
 	var summary: Dictionary = await rig.run(checks, 1)

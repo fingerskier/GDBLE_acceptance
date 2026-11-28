@@ -30,6 +30,22 @@ func test_bad_timeout_argument_fails_the_run() -> bool:
 	check(not run.output.contains("PASS "), "no test may run with a bad argument")
 	return true
 
+## R-P3-27: --frame-delay-ms adds that much to every frame, as a slower machine would, so a test
+## whose outcome depends on how long a frame takes shows it. A bad value fails the run first.
+func test_frame_delay_slows_every_frame() -> bool:
+	var slowed := _run_child([FIXTURES, "--timeout=10", "--frame-delay-ms=40"])
+	_expect(slowed, "frame delay: 40 ms on every frame")
+	var took := RegEx.create_from_string("fixture: 5 frames took (\\d+) ms").search(slowed.output)
+	check(took != null and took.get_string(1).to_int() >= 5 * 40,
+		"five frames took at least 200 ms: %s" % [took.get_string() if took != null else slowed.output])
+	_expect(slowed, "PASS test_fixture.gd::test_runs_after_a_timeout")
+	for bad in ["--frame-delay-ms=-5", "--frame-delay-ms=soon"]:
+		var refused := _run_child([FIXTURES, bad])
+		check(refused.exit == 1, "the child run exited %d; a bad argument must exit 1" % refused.exit)
+		_expect(refused, "invalid %s" % bad)
+		check(not refused.output.contains("PASS "), "no test may run with %s" % bad)
+	return true
+
 func _run_child(user_args: Array) -> Dictionary:
 	var output := []
 	var args := PackedStringArray(["--headless", "--path", ProjectSettings.globalize_path("res://"),

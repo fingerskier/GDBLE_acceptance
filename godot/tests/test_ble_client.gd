@@ -215,8 +215,11 @@ func test_reconnect_device_after_remote_disconnect() -> bool:
 			remote.append(event.data))
 	await _command("gdble_extras/gdble_control", PackedByteArray([ProfileGen.OPCODES.gdble.go_silent, 15, 0]))
 	var silenced := clock.now_ms()
+	# The device's state changes when the fake emits the drop, and the client hears of it when
+	# deferred calls run, later in that frame: wait for both, as a long frame can bring the drop
+	# in the frame the command ends in (R-P3-27).
 	for _frame in 300:
-		if not device.is_connected():
+		if not device.is_connected() and not remote.is_empty():
 			break
 		await tree.process_frame
 	check(not device.is_connected() and remote == ["remote"], "the peripheral dropped the link: %s" % [remote])

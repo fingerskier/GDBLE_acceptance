@@ -14,6 +14,14 @@ func test_never_returns() -> bool:
 func test_runs_after_a_timeout() -> bool:
 	return true
 
+## Prints how long five frames took, so tests/test_runner.gd can see --frame-delay-ms at work.
+func test_reports_frame_time() -> bool:
+	var started := Time.get_ticks_msec()
+	for _frame in 5:
+		await tree.process_frame
+	print("fixture: 5 frames took %d ms" % (Time.get_ticks_msec() - started))
+	return true
+
 func test_hits_a_script_error() -> bool:
 	var missing = null
 	missing.call("nothing")

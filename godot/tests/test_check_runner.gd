@@ -18,6 +18,9 @@ const FakeBle = preload("res://tests/fakes/fake_ble.gd")
 
 const ADDRESS := "AA:BB:CC:DD:EE:01"
 const TIME_SCALE := 50.0
+## LateTerminalCheck's scale: a frame of 34 ms, a slow machine's, is then 340 virtual ms, as a
+## frame of about 7 ms is at TIME_SCALE.
+const LATE_TERMINAL_TIME_SCALE := 10.0
 const RESULTS_DIR := "user://test_check_runner"
 const KEYS := ["check", "run", "pass", "skipped", "ms", "error_code", "detail", "addon", "godot", "os",
 	"arch", "device", "peripheral", "app_commit", "ts"]
@@ -80,7 +83,9 @@ class SleepingCheck extends "res://checks/acceptance_check.gd":
 
 
 ## Waits on a raw SceneTree timer, outside its context, so it resumes after the runner has
-## abandoned it. Then it notes what its stale context offers and tries a helper.
+## abandoned it. Then it notes what its stale context offers and tries a helper. The timer is
+## re-armed until the runner has abandoned it (R-P3-27): in a long frame the runner's deadline
+## timer can fire early and re-arm behind this one, which would wake the check while it lasts.
 class RawTimerCheck extends "res://checks/acceptance_check.gd":
 	var wait_real_s := 0.0
 	var woke := false
@@ -97,6 +102,8 @@ class RawTimerCheck extends "res://checks/acceptance_check.gd":
 	func run(ctx: CheckContext) -> CheckResult:
 		var main_loop := Engine.get_main_loop() as SceneTree
 		await main_loop.create_timer(wait_real_s).timeout
+		while not ctx.is_stale():
+			await main_loop.create_timer(wait_real_s).timeout
 		woke = true
 		stale_view = {"client": ctx.client == null, "device": ctx.device == null, "factory": not ctx.manager_factory.is_valid()}
 		await ctx.btleplug(&"reset_state")
@@ -106,8 +113,9 @@ class RawTimerCheck extends "res://checks/acceptance_check.gd":
 
 ## Run 1 reads with a terminal event the fake holds back 5 s, past the client's 1 s timeout, and
 ## fails with the client's HARNESS_TIMEOUT. Run 2 reads the counter twice, 6 s apart, so the late
-## terminal arrives in between. (At time_scale 50 each call takes a frame, about 340 virtual ms,
-## so run 2 starts about 2.5 s after run 1's read.)
+## terminal arrives in between. Each call takes a frame, and run 2 starts about five frames after
+## run 1's timeout, so the test runs at LATE_TERMINAL_TIME_SCALE, where a frame stays short in
+## virtual time even on a slow machine (R-P3-27).
 class LateTerminalCheck extends "res://checks/acceptance_check.gd":
 	var faults: Dictionary
 	var late_id := 0
@@ -398,7 +406,8 @@ func test_timeout_records_and_replaces_manager() -> bool:
 		and lines[0].error_code == "HARNESS_TIMEOUT" and lines[0].detail.get("timeout_s") == 2.0,
 		"the results file records fail(HARNESS_TIMEOUT): %s" % [lines])
 	if lines.size() == 2:
-		check(lines[0].ms >= 2000 and lines[0].ms < 3000, "the timed-out run took its 2 s limit: %s ms" % lines[0].ms)
+		# Its limit, a frame late at most (R-P3-27), and short of the 10 s the check would have slept.
+		check(lines[0].ms >= 2000 and lines[0].ms < stuck.sleep_s * 1000.0, "the timed-out run took its 2 s limit: %s ms" % lines[0].ms)
 	check(managers.size() == 2, "the timeout replaced the manager once: %d managers" % managers.size())
 	if managers.size() == 2:
 		check(not is_instance_valid(managers[0]), "the timed-out run's manager was freed")
@@ -478,7 +487,7 @@ func test_cancel_returns_promptly() -> bool:
 ## M5: a GDBLE terminal event that arrives after the client gave up on it (HARNESS_TIMEOUT)
 ## corrupts neither the ledger, nor the summary, nor the next repeat.
 func test_late_terminal_after_harness_timeout_is_contained() -> bool:
-	_start("late_terminal")
+	_start("late_terminal", LATE_TERMINAL_TIME_SCALE)
 	var late := LateTerminalCheck.new("T07", faults)
 	var summary: Dictionary = await runner.run([late], 0, ctx, writer)
 	check(summary == {"T07": _entry(1, 2, 0, "HARNESS_TIMEOUT")}, "run 1 timed out and run 2 passed: %s" % [summary])
@@ -814,10 +823,10 @@ func test_headless_entry_exits_with_the_cli_code() -> bool:
 
 ## Builds a rig: a clock at TIME_SCALE, one peripheral, a host node, a context whose manager
 ## factory makes FakeBle managers, a runner and a results writer.
-func _start(label: String) -> void:
+func _start(label: String, time_scale := TIME_SCALE) -> void:
 	check(FakeBle.Manager.live_count == 0, "a FakeBle manager from an earlier test is still alive (live: %d)" % FakeBle.Manager.live_count)
 	clock = VirtualClock.new()
-	clock.time_scale = TIME_SCALE
+	clock.time_scale = time_scale
 	peripherals = [FakeBle.Peripheral.new(ProfileGen.NAME, ADDRESS, clock)]
 	host = Node.new()
 	host.name = "CheckRunnerTest"

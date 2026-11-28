@@ -1,6 +1,7 @@
 extends SceneTree
 ## Runs every test_* method of every res://tests/test_*.gd:
 ##   godot --headless --path godot --script res://tests/run_tests.gd [-- --timeout=<s>]
+##       [--tests-dir=<res://dir>] [--frame-delay-ms=<ms>]
 ## Prints ACCEPTANCE TESTS PASSED and exits 0, or prints the failures and exits 1. A script that
 ## fails to load, or has no tests, is a failure rather than a skip, and so is a test the runner
 ## could not run. Each test runs on a fresh instance, and the nodes it leaves under root are
@@ -11,7 +12,9 @@ extends SceneTree
 ## test that runs longer fails by name and the run goes on. GDScript can't cancel the call, so
 ## a timed-out test is abandoned: its nodes are freed like any test's. The whole run is limited
 ## to RUN_TIMEOUT_S, or to `--timeout=<s>`. `--tests-dir=<res://dir>` runs another directory's
-## tests instead, as tests/test_runner.gd does with tests/runner_fixtures.
+## tests instead, as tests/test_runner.gd does with tests/runner_fixtures. `--frame-delay-ms=<ms>`
+## adds that much to every frame, as a slower machine would, so a test whose outcome depends on how
+## long a frame takes shows it (R-P3-27); CI never passes it.
 
 const TestCase = preload("res://tests/test_case.gd")
 const TESTS_DIR := "res://tests"
@@ -22,6 +25,8 @@ const RUN_TIMEOUT_S := 120.0
 
 var _tests_dir := TESTS_DIR
 var _run_limit_s := RUN_TIMEOUT_S
+## Milliseconds added to every frame, from --frame-delay-ms; 0 adds none.
+var _frame_delay_ms := 0
 var _failures := PackedStringArray()
 var _discovered := 0
 var _passed := 0
@@ -35,12 +40,15 @@ func _initialize() -> void:
 		_failures.append(problem)
 		_report.call_deferred()
 		return
+	if _frame_delay_ms > 0:
+		print("frame delay: %d ms on every frame" % _frame_delay_ms)
+		process_frame.connect(_delay_frame)
 	# Armed first, so a runner bug that stops _run still ends the process.
 	create_timer(_run_limit_s).timeout.connect(_on_timeout)
 	_run.call_deferred()
 
-## Applies `--timeout=<s>` and `--tests-dir=<res://dir>` from the user arguments. Returns a
-## problem to report, or "".
+## Applies `--timeout=<s>`, `--tests-dir=<res://dir>` and `--frame-delay-ms=<ms>` from the user
+## arguments. Returns a problem to report, or "".
 func _read_arguments() -> String:
 	for argument in OS.get_cmdline_user_args():
 		if argument.begins_with("--timeout="):
@@ -50,7 +58,15 @@ func _read_arguments() -> String:
 			_run_limit_s = value.to_float()
 		elif argument.begins_with("--tests-dir="):
 			_tests_dir = argument.trim_prefix("--tests-dir=")
+		elif argument.begins_with("--frame-delay-ms="):
+			var delay := argument.trim_prefix("--frame-delay-ms=")
+			if not delay.is_valid_int() or delay.to_int() < 0:
+				return "invalid %s: a frame's added delay must be a whole number of milliseconds" % argument
+			_frame_delay_ms = delay.to_int()
 	return ""
+
+func _delay_frame() -> void:
+	OS.delay_msec(_frame_delay_ms)
 
 func _run() -> void:
 	var paths := _test_scripts()
