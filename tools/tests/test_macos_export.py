@@ -196,6 +196,20 @@ class CommittedPresetsTests(unittest.TestCase):
                 included = {name.strip() for name in found.group(1).split(",")}
                 self.assertEqual(set(), self.PROVENANCE - included, f"{header} include_filter: {found.group(1)!r}")
 
+    def test_ios_preset_leaves_the_plist_field_empty_for_c01(self):
+        text = self.PRESETS.read_text(encoding="utf-8")
+        sections = re.split(r"(?m)^\[(preset\.\d+(?:\.options)?)\]\s*$", text)
+        bodies = dict(zip(sections[1::2], sections[2::2]))
+        header = next(h for h, b in bodies.items() if re.search(r'(?m)^name="iOS"\s*$', b))
+        options = bodies[header + ".options"]
+        self.assertRegex(options, r'(?m)^application/additional_plist_content=""\s*$')
+        self.assertRegex(options, r'(?m)^application/export_project_only=true\s*$')
+        self.assertRegex(options, r'(?m)^application/bundle_identifier="io\.github\.fingerskier\.gdble-acceptance"\s*$')
+
+    def test_the_four_other_presets_exist(self):
+        names = set(re.findall(r'(?m)^name="([^"]+)"', self.PRESETS.read_text(encoding="utf-8")))
+        self.assertEqual({"macOS", "iOS", "Linux x86_64", "Linux arm64", "Windows x86_64"}, names)
+
 
 class MainTests(unittest.TestCase):
     def test_missing_presets_file_is_an_error_exit(self):

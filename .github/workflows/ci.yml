@@ -69,3 +69,180 @@ jobs:
             allow=(--allow 'at: _layouts (res://debugger/tests/debugger_test.gd:285)')
           fi
           python3 tools/check_script_errors.py "${allow[@]}" "$log"
+
+  # C02 (spec 7.9): --suite=ci on runners without Bluetooth. T00 passes, and adapter
+  # initialization fails cleanly (no crash). No hardware check runs here.
+  c02:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest, ubuntu-24.04-arm]
+        godot: ['4.2.2', '4.7.2']
+    defaults:
+      run:
+        shell: bash
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: chickensoft-games/setup-godot@v2
+        if: matrix.os != 'ubuntu-24.04-arm'
+        with:
+          version: ${{ matrix.godot }}
+          use-dotnet: false
+      # setup-godot has no arm64 build, so use Godot's official linux.arm64 editor.
+      - name: Install Godot (linux arm64)
+        if: matrix.os == 'ubuntu-24.04-arm'
+        run: |
+          v='${{ matrix.godot }}'
+          mkdir -p "$RUNNER_TEMP/godot-arm64"
+          curl -fsSL -o "$RUNNER_TEMP/godot-arm64.zip" \
+            "https://github.com/godotengine/godot-builds/releases/download/${v}-stable/Godot_v${v}-stable_linux.arm64.zip"
+          unzip -q "$RUNNER_TEMP/godot-arm64.zip" -d "$RUNNER_TEMP/godot-arm64"
+          bin="$RUNNER_TEMP/godot-arm64/Godot_v${v}-stable_linux.arm64"
+          chmod +x "$bin"
+          echo "GODOT=$bin" >> "$GITHUB_ENV"
+      - name: Select Godot
+        if: matrix.os != 'ubuntu-24.04-arm'
+        run: echo "GODOT=godot" >> "$GITHUB_ENV"
+      - name: Fetch the pinned addon
+        run: python3 tools/fetch_addon.py
+      - name: Check for a Linux arm64 library
+        id: target
+        if: matrix.os == 'ubuntu-24.04-arm'
+        run: |
+          if python3 tools/ci_has_target.py --target aarch64-unknown-linux-gnu; then
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::C02 (arm64) skipped: pinned addon has no Linux arm64 library"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Stamp the build
+        if: steps.target.outputs.skip != 'true'
+        run: git rev-parse --short HEAD > godot/app/build_commit.txt
+      - name: C02 suite=ci
+        if: steps.target.outputs.skip != 'true'
+        run: |
+          set +e
+          "$GODOT" --headless --path godot -- --suite=ci --out=../build/c02.jsonl
+          code=$?
+          set -e
+          # macOS kills a process that touches Bluetooth without a usage description in its
+          # Info.plist, and the editor binary has none (spec 7.9). A signal exit (128+n) there
+          # means the kill, so fall back to the BLE-free T00 and say so.
+          if [ "$code" -gt 128 ] && [ "${{ matrix.os }}" = "macos-latest" ]; then
+            echo "::warning::C02 (macos) load-only: the run was killed (exit $code), as macOS privacy enforcement does without NSBluetoothAlwaysUsageDescription (spec 7.9); reran with --checks=T00"
+            "$GODOT" --headless --path godot -- --checks=T00 --out=../build/c02-t00.jsonl
+            code=$?
+          fi
+          exit "$code"
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.target.outputs.skip != 'true'
+        with:
+          name: c02-${{ matrix.os }}-${{ matrix.godot }}
+          path: build/*.jsonl
+          if-no-files-found: ignore
+
+  # C04 needs an arm64 build of the app, which needs an addon with a Linux arm64 library.
+  export-linux-arm64:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      has_arm64: ${{ steps.target.outputs.has_arm64 }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: chickensoft-games/setup-godot@v2
+        with:
+          version: '4.7.2'
+          use-dotnet: false
+          include-templates: true
+      - name: Fetch the pinned addon
+        run: python3 tools/fetch_addon.py
+      - name: Check for a Linux arm64 library
+        id: target
+        run: |
+          if python3 tools/ci_has_target.py --target aarch64-unknown-linux-gnu; then
+            echo "has_arm64=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::export-linux-arm64 skipped: pinned addon has no Linux arm64 library"
+            echo "has_arm64=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Export Linux arm64
+        if: steps.target.outputs.has_arm64 == 'true'
+        run: |
+          git rev-parse --short HEAD > godot/app/build_commit.txt
+          mkdir -p build/linux-arm64
+          godot --headless --path godot --export-release "Linux arm64" ../build/linux-arm64/gdble_acceptance.arm64
+      - uses: actions/upload-artifact@v4
+        if: steps.target.outputs.has_arm64 == 'true'
+        with:
+          name: linux-arm64-build
+          path: build/linux-arm64
+          if-no-files-found: error
+
+  # C04 (spec 7.9): the Linux arm64 export loads headless on an arm64 runner.
+  c04:
+    needs: export-linux-arm64
+    if: needs.export-linux-arm64.outputs.has_arm64 == 'true'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-arm64-build
+          path: build/linux-arm64
+      - name: C04 suite=ci on the exported app
+        run: |
+          cd build/linux-arm64
+          chmod +x gdble_acceptance.arm64
+          ./gdble_acceptance.arm64 --headless -- --suite=ci
+
+  # C01 (spec 7.9): the exported iOS Info.plist carries NSBluetoothAlwaysUsageDescription because
+  # GDBLE injected it (the iOS preset's additional_plist_content is empty), and
+  # NSLocalNetworkUsageDescription from this app's own export plugin (R-P3-39).
+  c01:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: chickensoft-games/setup-godot@v2
+        with:
+          version: '4.7.2'
+          use-dotnet: false
+          include-templates: true
+      - name: Fetch the pinned addon
+        run: python3 tools/fetch_addon.py
+      - name: Check for iOS slices
+        id: target
+        run: |
+          if python3 tools/ci_has_target.py --target aarch64-apple-ios; then
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::C01 skipped: pinned addon has no iOS slices"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Export iOS and read the Info.plist
+        if: steps.target.outputs.skip != 'true'
+        run: |
+          git rev-parse --short HEAD > godot/app/build_commit.txt
+          mkdir -p build/ios
+          godot --headless --path godot --export-release "iOS" ../build/ios/GDBLEAcceptance.ipa
+          plist=$(find build/ios -name '*-Info.plist' | head -n 1)
+          test -n "$plist"
+          plutil -extract NSBluetoothAlwaysUsageDescription raw "$plist"
+          plutil -extract NSLocalNetworkUsageDescription raw "$plist"
