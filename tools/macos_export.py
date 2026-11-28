@@ -1,6 +1,6 @@
 """Export the macOS acceptance app with a given Godot engine and guarantee its Bluetooth usage string.
 
-Usage: macos_export.py --godot PATH_TO_GODOT_BINARY [--preset macOS] [--app PATH]
+Usage: macos_export.py --godot PATH_TO_GODOT_BINARY [--preset macOS] [--app PATH] [--log PATH]
 
 Run `python3 tools/fetch_addon.py` first: the export refuses to start without
 godot/app/pin.json. It first stamps godot/app/build_commit.txt with `git rev-parse --short HEAD`;
@@ -12,7 +12,9 @@ that touches Bluetooth without it. Godot 4.3 and later have the option (it is in
 binary), and the 4.7.2 export keeps the key end to end. This tool exports, inserts the key
 (taken from the preset) only when it is missing, re-signs ad-hoc (which also drops the
 hardened runtime, whose library validation refuses the addon's ad-hoc dylib), verifies the
-signature, and re-checks the key.
+signature, and re-checks the key. --log writes the Godot export's output to PATH, even when the
+export fails, so CI can check it for SCRIPT ERRORs (tools/check_script_errors.py): an export loads
+the project's editor plugins, the iOS export plugin among them.
 """
 
 from __future__ import annotations
@@ -99,15 +101,20 @@ def stamp_build(project: Path, runner: Runner = run_command) -> str:
 
 
 def export_macos(
-    godot: str, project: Path, preset: str, app: Path, usage: str, runner: Runner = run_command
+    godot: str, project: Path, preset: str, app: Path, usage: str, runner: Runner = run_command, log: Path | None = None
 ) -> bool:
     """Stamp the build, export, make sure Info.plist has the usage string, re-sign ad-hoc and verify.
 
-    Returns True when this tool had to insert the key (the engine dropped it).
+    Returns True when this tool had to insert the key (the engine dropped it). `log`, when given,
+    gets the Godot export's output, whether or not the export succeeds.
     """
     stamp_build(project, runner)
     app.parent.mkdir(parents=True, exist_ok=True)
-    _must(runner, [godot, "--headless", "--path", str(project), "--export-release", preset, str(app)], "Godot export")
+    exported = runner([godot, "--headless", "--path", str(project), "--export-release", preset, str(app)])
+    if log is not None:
+        log.write_text(exported.output + "\n", encoding="utf-8")
+    if exported.returncode != 0:
+        raise ExportError(f"Godot export failed (exit {exported.returncode}): {exported.output}")
     plist = str(app / "Contents" / "Info.plist")
     inserted = runner(["plutil", "-extract", KEY, "raw", plist]).returncode != 0
     if inserted:
@@ -124,13 +131,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--project", type=Path, default=DEFAULT_PROJECT)
     parser.add_argument("--preset", default="macOS")
     parser.add_argument("--app", type=Path, default=DEFAULT_APP)
+    parser.add_argument("--log", type=Path, help="write the Godot export's output here")
     args = parser.parse_args(argv)
     try:
         presets = args.project / "export_presets.cfg"
         if not presets.is_file():
             raise ExportError(f"missing {presets}")
         usage = read_usage_string(presets.read_text(encoding="utf-8"), args.preset)
-        inserted = export_macos(args.godot, args.project, args.preset, args.app.resolve(), usage)
+        inserted = export_macos(args.godot, args.project, args.preset, args.app.resolve(), usage, log=args.log)
     except ExportError as error:
         print(f"error: {error}", file=sys.stderr)
         return 1

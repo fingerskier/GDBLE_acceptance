@@ -134,6 +134,24 @@ class ExportTests(unittest.TestCase):
             self.run_export(runner)
         self.assertEqual(runner.calls[-1][:2], ["codesign", "--force"])
 
+    def test_log_gets_the_godot_export_output(self):
+        """FW-10: CI checks the export's Godot output for SCRIPT ERRORs, which an export of a
+        project with a broken editor plugin prints and still exits 0 after."""
+        class Talking(FakeRunner):
+            def __call__(self, cmd):
+                result = super().__call__(cmd)
+                if cmd[0] == "/engine/Godot":
+                    return Result(result.returncode, "SCRIPT ERROR: Parse Error: x\n   at: GDScript::reload (res://a.gd:1)")
+                return result
+        log = self.tmp / "export.log"
+        app = self.tmp / "out" / "My App.app"
+        export_macos("/engine/Godot", self.project, "macOS", app, USAGE, Talking(has_key=True), log=log)
+        self.assertEqual("SCRIPT ERROR: Parse Error: x\n   at: GDScript::reload (res://a.gd:1)\n", log.read_text(encoding="utf-8"))
+        failed = self.tmp / "failed.log"
+        with self.assertRaises(ExportError):
+            export_macos("/engine/Godot", self.project, "macOS", app, USAGE, Talking(has_key=True, fail="/engine/Godot"), log=failed)
+        self.assertIn("SCRIPT ERROR", failed.read_text(encoding="utf-8"), "a failed export's output is written too")
+
     def test_final_check_failure_is_an_error(self):
         class Lost(FakeRunner):
             def __call__(self, cmd):

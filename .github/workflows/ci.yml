@@ -69,6 +69,33 @@ jobs:
             allow=(--allow 'at: _layouts (res://debugger/tests/debugger_test.gd:285)')
           fi
           python3 tools/check_script_errors.py "${allow[@]}" "$log"
+      # The iOS export plugin's scripts must parse on every push, where they run: in the editor.
+      # Otherwise a parse error hides until the first iOS export, and C01 skips without iOS
+      # slices. A --script run can't compile them on 4.2.2 (outside the editor EditorExportPlugin
+      # is abstract), and the 4.7.2 headless editor crashes with GDBLE in the project, so the 4.2.2
+      # headless editor loads the project, which enables the plugin. --quit would stop before the
+      # first scan, and 4.2.2 exits 1 either way; a crash fails the step. Last, so the tests above
+      # run on a project the editor never imported. export-macos checks its 4.7.2 export's log too.
+      - name: Editor load parses the export plugin
+        if: matrix.godot == '4.2.2'
+        shell: bash
+        run: |
+          log="$RUNNER_TEMP/editor_load.log"
+          grep -qF 'res://addons/acceptance_export/plugin.cfg' godot/project.godot
+          # The editor's first scan writes the class cache: its presence after the load shows the
+          # editor got that far.
+          rm -f godot/.godot/global_script_class_cache.cfg
+          set +e
+          godot --headless --editor --path godot --quit-after 600 2>&1 | tee "$log"
+          code=${PIPESTATUS[0]}
+          set -e
+          test "$code" -le 1
+          test -f godot/.godot/global_script_class_cache.cfg
+          if grep -qF 'Unable to load addon script' "$log"; then
+            echo "the editor could not load an addon's script"
+            exit 1
+          fi
+          python3 tools/check_script_errors.py "$log"
 
   # C02 (spec 7.9): --suite=ci on runners without Bluetooth. T00 passes, and adapter
   # initialization fails cleanly (no crash). No hardware check runs here.
@@ -125,22 +152,37 @@ jobs:
       - name: Stamp the build
         if: steps.target.outputs.skip != 'true'
         run: git rev-parse --short HEAD > godot/app/build_commit.txt
+      # The log is checked like the other Godot steps': completion evidence, the CLI's last line,
+      # and no SCRIPT ERROR (tools/tests/test_check_script_errors.py runs this script).
       - name: C02 suite=ci
         if: steps.target.outputs.skip != 'true'
         run: |
+          log="$RUNNER_TEMP/c02.log"
           set +e
-          "$GODOT" --headless --path godot -- --suite=ci --out=../build/c02.jsonl
-          code=$?
+          "$GODOT" --headless --path godot -- --suite=ci --out=../build/c02.jsonl 2>&1 | tee "$log"
+          code=${PIPESTATUS[0]}
           set -e
           # macOS kills a process that touches Bluetooth without a usage description in its
-          # Info.plist, and the editor binary has none (spec 7.9). A signal exit (128+n) there
-          # means the kill, so fall back to the BLE-free T00 and say so.
-          if [ "$code" -gt 128 ] && [ "${{ matrix.os }}" = "macos-latest" ]; then
-            echo "::warning::C02 (macos) load-only: the run was killed (exit $code), as macOS privacy enforcement does without NSBluetoothAlwaysUsageDescription (spec 7.9); reran with --checks=T00"
-            "$GODOT" --headless --path godot -- --checks=T00 --out=../build/c02-t00.jsonl
-            code=$?
+          # Info.plist, and the editor binary has none (spec 7.9). That kill is a SIGABRT (exit 134)
+          # after macOS prints that the app "attempted to access privacy-sensitive data without a
+          # usage description" (TCC). Only that falls back to the BLE-free T00, with a warning;
+          # any other exit, a crash with another signal or an abort without that text, fails the
+          # job (R-P3-48).
+          if [ "$code" -eq 134 ] && [ "$RUNNER_OS" = "macOS" ] \
+              && grep -qE 'privacy-sensitive data|__TCC_CRASHING_DUE_TO_PRIVACY_VIOLATION__' "$log"; then
+            echo "::warning::C02 (macos) load-only: macOS privacy enforcement killed the run (exit 134: no NSBluetoothAlwaysUsageDescription, spec 7.9); reran with --checks=T00"
+            log="$RUNNER_TEMP/c02-t00.log"
+            set +e
+            "$GODOT" --headless --path godot -- --checks=T00 --out=../build/c02-t00.jsonl 2>&1 | tee "$log"
+            code=${PIPESTATUS[0]}
+            set -e
+            grep -qF 'T00: 10/10 passed' "$log"
+          else
+            grep -qE '^C02: initialize (succeeded|failed with [A-Z_]+ \(allowed\))' "$log"
           fi
-          exit "$code"
+          test "$code" -eq 0
+          grep -qE $'^checks: exit 0\r?$' "$log"
+          python3 tools/check_script_errors.py "$log"
       - uses: actions/upload-artifact@v4
         if: always() && steps.target.outputs.skip != 'true'
         with:
@@ -179,10 +221,14 @@ jobs:
           fi
       - name: Export Linux arm64
         if: steps.target.outputs.has_arm64 == 'true'
+        shell: bash
         run: |
+          log="$RUNNER_TEMP/export_linux_arm64.log"
           git rev-parse --short HEAD > godot/app/build_commit.txt
           mkdir -p build/linux-arm64
-          godot --headless --path godot --export-release "Linux arm64" ../build/linux-arm64/gdble_acceptance.arm64
+          godot --headless --path godot --export-release "Linux arm64" ../build/linux-arm64/gdble_acceptance.arm64 2>&1 | tee "$log"
+          test -s build/linux-arm64/gdble_acceptance.arm64
+          python3 tools/check_script_errors.py "$log"
       - uses: actions/upload-artifact@v4
         if: steps.target.outputs.has_arm64 == 'true'
         with:
@@ -197,15 +243,23 @@ jobs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 20
     steps:
+      # The checkout brings tools/check_script_errors.py for the log.
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
       - uses: actions/download-artifact@v4
         with:
           name: linux-arm64-build
           path: build/linux-arm64
       - name: C04 suite=ci on the exported app
+        shell: bash
         run: |
-          cd build/linux-arm64
-          chmod +x gdble_acceptance.arm64
-          ./gdble_acceptance.arm64 --headless -- --suite=ci
+          log="$RUNNER_TEMP/c04.log"
+          chmod +x build/linux-arm64/gdble_acceptance.arm64
+          (cd build/linux-arm64 && ./gdble_acceptance.arm64 --headless -- --suite=ci) 2>&1 | tee "$log"
+          grep -qE '^checks: exit 0$' "$log"
+          python3 tools/check_script_errors.py "$log"
 
   # C01 (spec 7.9): the exported iOS Info.plist carries NSBluetoothAlwaysUsageDescription because
   # GDBLE injected it (the iOS preset's additional_plist_content is empty), and
@@ -238,10 +292,13 @@ jobs:
           fi
       - name: Export iOS and read the Info.plist
         if: steps.target.outputs.skip != 'true'
+        shell: bash
         run: |
+          log="$RUNNER_TEMP/export_ios.log"
           git rev-parse --short HEAD > godot/app/build_commit.txt
           mkdir -p build/ios
-          godot --headless --path godot --export-release "iOS" ../build/ios/GDBLEAcceptance.ipa
+          godot --headless --path godot --export-release "iOS" ../build/ios/GDBLEAcceptance.ipa 2>&1 | tee "$log"
+          python3 tools/check_script_errors.py "$log"
           plist=$(find build/ios -name '*-Info.plist' | head -n 1)
           test -n "$plist"
           plutil -extract NSBluetoothAlwaysUsageDescription raw "$plist"
@@ -266,8 +323,14 @@ jobs:
           include-templates: true
       - name: Fetch the pinned addon
         run: python3 tools/fetch_addon.py
+      # The export loads the project's editor plugins, so its log also shows the iOS export
+      # plugin's scripts parse on 4.7.2.
       - name: Export the macOS preset
-        run: python3 tools/macos_export.py --godot "$(command -v godot)"
+        shell: bash
+        run: |
+          log="$RUNNER_TEMP/export_macos_export.log"
+          python3 tools/macos_export.py --godot "$(command -v godot)" --log "$log"
+          python3 tools/check_script_errors.py "$log"
       - name: Run the exported app's T00
         run: |
           log="$RUNNER_TEMP/export_macos.log"
