@@ -189,7 +189,8 @@ exit "${FAKE_GODOT_EXIT:-0}"
 
     def test_c02_step(self):
         """FW-10, FW-11 (R-P3-48): C02's log needs its completion lines and no SCRIPT ERROR, and only
-        a macOS privacy kill (exit 134 with macOS's privacy text) falls back to the BLE-free T00."""
+        a macOS privacy kill (exit 134 with macOS's privacy text) falls back to the BLE-free T00. The
+        killed run's log is gated too, before the rerun's replaces it (R1, Codex CX4)."""
         cases = [
             ("initialize failed cleanly", C02_OK, "Linux", "0", T00_OK, "0", 0),
             ("CRLF lines, as on Windows", C02_OK.replace("\n", "\r\n"), "Windows", "0", T00_OK, "0", 0),
@@ -204,6 +205,8 @@ exit "${FAKE_GODOT_EXIT:-0}"
             ("the T00 rerun fails", PRIVACY_KILL, "macOS", "134", T00_OK.replace("10/10", "9/10")
              .replace("checks: exit 0", "checks: exit 1"), "1", 1),
             ("the T00 rerun logs a SCRIPT ERROR", PRIVACY_KILL, "macOS", "134", T00_OK + OTHER, "0", 1),
+            ("a SCRIPT ERROR before a macOS privacy kill", PRIVACY_KILL.replace(HEADER, HEADER + OTHER),
+             "macOS", "134", T00_OK, "0", 1),
         ]
         for label, log, runner_os, exit_code, t00_log, t00_exit, expected in cases:
             with self.subTest(label):

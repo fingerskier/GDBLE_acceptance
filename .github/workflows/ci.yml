@@ -167,9 +167,11 @@ jobs:
           # after macOS prints that the app "attempted to access privacy-sensitive data without a
           # usage description" (TCC). Only that falls back to the BLE-free T00, with a warning;
           # any other exit, a crash with another signal or an abort without that text, fails the
-          # job (R-P3-48).
+          # job (R-P3-48). The killed run's own log is gated first: a SCRIPT ERROR before the kill
+          # still fails the job (R1).
           if [ "$code" -eq 134 ] && [ "$RUNNER_OS" = "macOS" ] \
               && grep -qE 'privacy-sensitive data|__TCC_CRASHING_DUE_TO_PRIVACY_VIOLATION__' "$log"; then
+            python3 tools/check_script_errors.py "$log"
             echo "::warning::C02 (macos) load-only: macOS privacy enforcement killed the run (exit 134: no NSBluetoothAlwaysUsageDescription, spec 7.9); reran with --checks=T00"
             log="$RUNNER_TEMP/c02-t00.log"
             set +e
