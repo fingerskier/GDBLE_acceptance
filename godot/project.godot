@@ -19,6 +19,10 @@ config/icon="res://icon.svg"
 
 gdscript/warnings/shadowed_global_identifier=0
 
+[editor_plugins]
+
+enabled=PackedStringArray("res://addons/acceptance_export/plugin.cfg")
+
 [internationalization]
 
 locale/fallback="zh"

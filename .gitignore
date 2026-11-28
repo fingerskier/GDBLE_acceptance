@@ -4,7 +4,8 @@ __pycache__/
 build/
 # Python virtual environments, e.g. the probe's .venv-probe
 .venv*/
-godot/addons/
+godot/addons/*
+!godot/addons/acceptance_export/
 godot/.godot/
 godot/app/pin.json
 godot/app/build_commit.txt
