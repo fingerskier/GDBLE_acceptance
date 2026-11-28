@@ -20,6 +20,7 @@ const CheckRegistry = preload("res://checks/check_registry.gd")
 const CheckResult = preload("res://checks/check_result.gd")
 const CheckRunner = preload("res://checks/check_runner.gd")
 const GdbleLoader = preload("res://checks/gdble_loader.gd")
+const KnownFailing = preload("res://checks/known_failing.gd")
 const ResultsWriter = preload("res://checks/results_writer.gd")
 const VirtualClock = preload("res://checks/virtual_clock.gd")
 const ProfileGen = preload("res://checks/profile_gen.gd")
@@ -80,7 +81,8 @@ static func parse(args: PackedStringArray) -> Dictionary:
 
 ## Runs what `opts` (from parse()) asks for, with its nodes under `host`, and returns the exit
 ## code. Seams for tests, all optional: registry (the checks to select from, CheckRegistry.all()
-## by default), manager_factory, clock, known_failing (ids left out of the exit code) and log
+## by default), manager_factory, clock, known_failing (ids left out of the exit code; by default
+## KnownFailing.ids(), godot/checks/known_failing.json) and log
 ## (func(line: String), instead of printing).
 static func execute(opts: Dictionary, host: Node) -> int:
 	if opts.get("error", "") != "":
@@ -115,7 +117,8 @@ static func execute(opts: Dictionary, host: Node) -> int:
 	runner.progress.connect(func(check_id: String, run: int, result: CheckResult):
 		_say(opts, "%s run %d: %s" % [check_id, run, _verdict(result)]))
 	var summary: Dictionary = await runner.run(selected, opts.repeat, ctx, writer)
-	var code := CheckRunner.exit_code(summary, opts.get("known_failing", PackedStringArray()))
+	var known_failing: PackedStringArray = opts.known_failing if opts.has("known_failing") else KnownFailing.ids()
+	var code := CheckRunner.exit_code(summary, known_failing)
 	if opts.mode == "ci":
 		var init: Dictionary = await ctx.ensure_client()
 		var clean: bool = init.ok or CI_INITIALIZE_CODES.has(init.error.code)
@@ -130,9 +133,10 @@ static func execute(opts: Dictionary, host: Node) -> int:
 	runner.queue_free()
 	for check_id in summary:
 		var entry: Dictionary = summary[check_id]
-		_say(opts, "%s: %d/%d passed, %d skipped%s, %s" % [check_id, entry.passes, entry.runs, entry.skipped,
+		_say(opts, "%s: %d/%d passed, %d skipped%s, %s%s" % [check_id, entry.passes, entry.runs, entry.skipped,
 			"" if entry.last_error.is_empty() else ", last error " + entry.last_error,
-			"bar met" if CheckRunner.meets_bar(entry) else "bar not met"])
+			"bar met" if CheckRunner.meets_bar(entry) else "bar not met",
+			" (known-failing, left out of the exit code)" if known_failing.has(check_id) else ""])
 	if writer.failed > 0:
 		_say(opts, "checks: %d results lines were not written: %s" % [writer.failed, writer.last_error], true)
 		code = 1

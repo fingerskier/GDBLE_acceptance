@@ -179,7 +179,7 @@ class CommittedPresetsTests(unittest.TestCase):
     """Pins the real godot/export_presets.cfg, to which P3 Task 8 adds presets."""
 
     PRESETS = REPO_ROOT / "godot" / "export_presets.cfg"
-    PROVENANCE = {"app/pin.json", "app/build_commit.txt", "addons/gdble/BUILD_INFO.json"}
+    PROVENANCE = {"app/pin.json", "app/build_commit.txt", "addons/gdble/BUILD_INFO.json", "checks/known_failing.json"}
 
     def test_macos_preset_yields_the_usage_string(self):
         text = self.PRESETS.read_text(encoding="utf-8")
