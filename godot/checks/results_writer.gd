@@ -9,10 +9,10 @@ extends RefCounted
 ## or infinite floats null (Godot 4.2.2 would write invalid JSON for those).
 ##
 ## Every line's detail.session names the invocation it belongs to (R-P3-47): the start time and
-## random hex, unique per invocation. The runner gives each run() a new one, and a writer starts with
-## one of its own, so ChecksMode's writer per manual-check Record makes each manual line its own
-## session. Lines of two invocations never share it, so the collector's exact-text dedupe keeps both
-## even when everything else matches, and the summaries judge the pass bar per invocation.
+## random hex, unique per invocation. A writer starts with one of its own, the runner gives each
+## run() a new one, and ManualChecks one per recorded line. Lines of two invocations never share it,
+## so the collector's exact-text dedupe keeps both even when everything else matches, and the
+## summaries judge the pass bar per invocation.
 
 const CheckResult = preload("res://checks/check_result.gd")
 const ProfileGen = preload("res://checks/profile_gen.gd")

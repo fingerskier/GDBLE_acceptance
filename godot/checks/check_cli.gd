@@ -9,8 +9,9 @@ extends RefCounted
 ##
 ## The process exits 0 only when every check that ran met the pass bar (CheckRunner.exit_code(),
 ## R-P3-15), and 1 otherwise: a check below the bar, an unregistered check, a selection that names
-## no check (--checks=, for one), a bad command line, or results that couldn't be written. --suite=ci runs T00, then the C02 rule: initialize() succeeds,
-## or fails cleanly with one of CI_INITIALIZE_CODES (spec 7.5, C02). Both must hold for exit 0.
+## no check (--checks=, for one), a bad command line, or results that couldn't be written.
+## --suite=ci runs T00, then the C02 rule: initialize() succeeds, or fails cleanly with one of
+## CI_INITIALIZE_CODES (spec 7.5, C02). Both must hold for exit 0.
 ##
 ## Results go to --out, or to ResultsWriter.default_path() for --label (by default <os>-<arch>).
 ## --name and --name2 replace ProfileGen.NAME and SECOND_NAME for discovery.
