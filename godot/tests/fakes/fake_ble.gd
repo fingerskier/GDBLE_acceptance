@@ -143,6 +143,10 @@ class Manager extends Node:
 	## - accept_ambiguous: bool. A subscription sharing its characteristic UUID with an active one
 	##   in another service is accepted, instead of failing with AMBIGUOUS_CHARACTERISTIC.
 	## - connect_fail_every: int n. Every n-th connection attempt fails with CONNECTION_FAILED.
+	## - misrouted_counter: Dictionary {address: other address}, both normalized. A read of
+	##   rw/counter_read on the device at a key's address is answered by the counter of the
+	##   peripheral at its value's address, as if GDBLE had sent it over that link; the event still
+	##   names the device the read was made for. An injected GDBLE defect, for T22 (R-P3-36).
 	## - unreported_resighting: bool. Once this Manager has reported an address, its later sightings
 	##   bring no scan/progress event and no device_updated, but still make the device connectable
 	##   (R-P3-12). A new Manager reports as usual. An injected fault, the predicted CoreBluetooth
@@ -570,8 +574,18 @@ class Manager extends Node:
 			var detail := "%s in service %s" % [command.characteristic, command.service]
 			_complete(command, null, {"code": "CHARACTERISTIC_NOT_FOUND", "detail": detail})
 			return
-		var outcome := _gatt_outcome(peripheral, char_key, command)
+		var outcome := _gatt_outcome(_answering(peripheral, char_key, command), char_key, command)
 		_complete(command, outcome[0], outcome[1])
+
+	## The peripheral that answers `command`: the device's own, unless the misrouted_counter fault
+	## sends a read of rw/counter_read to another one.
+	func _answering(peripheral: Peripheral, char_key: String, command: Dictionary) -> Peripheral:
+		var misrouted: Dictionary = faults.get("misrouted_counter", {})
+		if command.operation == &"read" and char_key == "rw/counter_read" and misrouted.has(command.key):
+			var other := _peripheral_at(Wire.normalized_address(misrouted[command.key]))
+			if other != null:
+				return other
+		return peripheral
 
 	## [data, failure] of a GATT request to an existing characteristic: GDBLE's backend checks
 	## the properties, then the firmware answers.

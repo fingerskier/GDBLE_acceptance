@@ -106,23 +106,31 @@ func test_t17_survives_the_peripheral_disconnecting() -> bool:
 	await _finish()
 	return true
 
-## T17's verdict on each read in flight as the link drops, which the pass test can't steer: at its
-## time scale the reads start after the drop, so all end NOT_CONNECTED there. A success with the
-## value, NOT_CONNECTED and CANCELLED pass; no terminal event (HARNESS_TIMEOUT), another code or
-## another value fail, the first of their codes being the run's.
+## T17's verdict on each read in flight as the link drops (R-P3-35), which the pass test can't
+## steer: at its time scale the reads start after the drop, so all end NOT_CONNECTED there. A
+## success with the value passes, and so does a failure with any GDBLE code: READ_FAILED, as
+## CoreBluetooth's pending reads end, NOT_CONNECTED, CANCELLED, or another such as TIMEOUT. No
+## terminal event (HARNESS_TIMEOUT), another harness code (HARNESS_ERROR) and another value fail,
+## and the first failing read's code is the run's.
 func test_t17_judges_each_read_by_its_outcome() -> bool:
 	var judge := T17.new()
 	var value: PackedByteArray = ProfileGen.CHARS["rw/static_read"].value
 	var accepted := CheckFindings.new()
-	judge.judge_reads(accepted, [_read_outcome(value, ""), _read_outcome(null, "NOT_CONNECTED"), _read_outcome(null, "CANCELLED")])
-	check(accepted.problems.is_empty() and accepted.detail.get("reads") == ["ok", "NOT_CONNECTED", "CANCELLED"],
-		"a success with the value, NOT_CONNECTED and CANCELLED are what the drop may bring: %s, %s" % [accepted.problems, accepted.detail])
+	judge.judge_reads(accepted, [_read_outcome(value, ""), _read_outcome(null, "READ_FAILED"), _read_outcome(null, "NOT_CONNECTED"),
+		_read_outcome(null, "CANCELLED"), _read_outcome(null, "TIMEOUT")])
+	check(accepted.problems.is_empty() and accepted.detail.get("reads") == ["ok", "READ_FAILED", "NOT_CONNECTED", "CANCELLED", "TIMEOUT"],
+		"a success with the value and any GDBLE failure are what the drop may bring: %s, %s" % [accepted.problems, accepted.detail])
 	var refused := CheckFindings.new()
-	judge.judge_reads(refused, [_read_outcome(null, CheckResult.HARNESS_TIMEOUT), _read_outcome(null, "READ_FAILED"),
+	judge.judge_reads(refused, [_read_outcome(null, CheckResult.HARNESS_TIMEOUT), _read_outcome(null, CheckResult.HARNESS_ERROR),
 		_read_outcome(PackedByteArray([9]), "")])
 	check(refused.problems.size() == 3 and refused.code == CheckResult.HARNESS_TIMEOUT
-		and refused.detail.get("reads") == [CheckResult.HARNESS_TIMEOUT, "READ_FAILED", "ok"],
-		"a read with no terminal event, another code and another value each fail it: %s, %s" % [refused.problems, refused.detail])
+		and refused.detail.get("reads") == [CheckResult.HARNESS_TIMEOUT, CheckResult.HARNESS_ERROR, "ok"],
+		"no terminal event, a harness code and another value each fail it, the first one's code first: %s, %s" % [refused.problems, refused.detail])
+	var behind := CheckFindings.new()
+	judge.judge_reads(behind, [_read_outcome(null, "READ_FAILED"), _read_outcome(null, CheckResult.HARNESS_ERROR),
+		_read_outcome(null, CheckResult.HARNESS_TIMEOUT)])
+	check(behind.problems.size() == 2 and behind.code == CheckResult.HARNESS_ERROR,
+		"after a GDBLE failure, the first failing read's code is the run's: %s, %s" % [behind.problems, behind.code])
 	return true
 
 func test_t18_disconnects_both_ways() -> bool:
@@ -293,6 +301,24 @@ func test_t22_runs_two_peripherals_at_once() -> bool:
 	await _finish()
 	return true
 
+## R-P3-36. Each of the second unit's counter reads is answered by the first unit's counter, as by
+## a GDBLE that sent it over the other link. Every event still names the device it was made for,
+## and each device's counts still rise, but by two: the first unit counts both devices' reads. Only
+## the +1 rule shows it, naming each device and its first offending pair.
+func test_t22_fails_when_a_counter_read_is_misrouted() -> bool:
+	rig = CheckRig.new("t22_misrouted", STREAM_TIME_SCALE)
+	rig.peripherals.append(FakeBle.Peripheral.new(ProfileGen.SECOND_NAME, SECOND_ADDRESS, rig.clock))
+	rig.faults["misrouted_counter"] = {SECOND_ADDRESS.to_lower(): CheckRig.ADDRESS.to_lower()}
+	var summary: Dictionary = await rig.run([T22.new()], 1)
+	check(summary == {"T22": _entry(0, 1, 0, CheckResult.MISMATCH)}, "T22 failed: %s\n%s" % [summary, _problems()])
+	var counters: Dictionary = _line_of("T22").get("detail", {}).get("counters", {})
+	check(_ints(counters.get(CheckRig.ADDRESS, [])).slice(0, 3) == [0, 2, 4] and _ints(counters.get(SECOND_ADDRESS, [])).slice(0, 3) == [1, 3, 5],
+		"the first unit counted every read: %s" % [counters])
+	check(_problems() == ["%s counted 0, then 2, not 1" % CheckRig.ADDRESS, "%s counted 1, then 3, not 2" % SECOND_ADDRESS],
+		"it names each device and its first offending pair: %s" % [_problems()])
+	await _finish()
+	return true
+
 ## Without a second peripheral, the runner skips T22 with SKIPPED_REQUIREMENT, which doesn't count
 ## as a run, so the run's exit code ignores it.
 func test_t22_skipped_without_a_second_peripheral() -> bool:
@@ -344,6 +370,10 @@ func _read_outcome(value: Variant, code: String) -> Dictionary:
 	var ok := code.is_empty()
 	return {"ok": ok, "id": 1, "phase": &"succeeded" if ok else &"failed", "value": value,
 		"error": {"code": code, "message": "", "retryable": false, "details": {}}, "event": {}}
+
+## JSON numbers parse as floats.
+func _ints(values: Array) -> Array:
+	return values.map(func(value) -> int: return int(value))
 
 ## The results line of `check_id`'s first run, or {}.
 func _line_of(check_id: String) -> Dictionary:

@@ -15,6 +15,8 @@ const HARNESS_ERROR := "HARNESS_ERROR"
 ## A check's expectation failed although no call it made reported an error: what GDBLE reported
 ## (a value, a signal, an ID) did not match the spec or the profile. detail.problems says how.
 const MISMATCH := "MISMATCH"
+## The harness's own codes, as against GDBLE's, which pass through unchanged.
+const HARNESS_CODES: Array[String] = [HARNESS_TIMEOUT, PERIPHERAL_NOT_FOUND, SKIPPED_REQUIREMENT, HARNESS_ERROR, MISMATCH]
 
 ## true or false; null marks an observation that is neither (a manual check such as M04).
 var passed: Variant = false

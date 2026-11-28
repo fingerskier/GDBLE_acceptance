@@ -8,8 +8,17 @@ extends "res://checks/acceptance_check.gd"
 ## - is_connected() is then false, get_services() is empty and the client holds no subscription.
 ## - READS_AFTER_S after the command's success, READ_COUNT reads of rw/static_read are in flight
 ##   at once (BleClient.start_read(), so each wait is open before the next read is made). Each
-##   ends with its own terminal event: a success with the value, NOT_CONNECTED or CANCELLED
-##   (detail.reads).
+##   must end with its own terminal event: a success with the value, or a failure with any of
+##   GDBLE's codes (R-P3-35). Spec 7.5 says only that in-flight or queued work fails, and the code
+##   depends on the stack:
+##   - On CoreBluetooth, btleplug fails every pending read with "Device disconnected"
+##     (corebluetooth/internal.rs:358-399), at :814, before it dispatches the disconnect at :816.
+##     GDBLE maps that to READ_FAILED (backend.rs:399-405), and the read reaches GDBLE's core
+##     first, through the same internal_tx queue (core.rs:745-759, :1002).
+##   - GDBLE itself cancels what is still in flight or queued at the drop (CANCELLED), and refuses
+##     a read after it (NOT_CONNECTED).
+##   Only no terminal event (HARNESS_TIMEOUT), another harness code (CheckResult.HARNESS_CODES) or
+##   a wrong value fails T17. detail.reads keeps each read's "ok" or code, for T9 to compare stacks.
 ## - Then connecting again (ensure_connected(): a fresh sighting, R-P3-12, and discovery on the new
 ##   link) and a read of rw/static_read work, and subscribing to the stream again is a clean
 ##   subscribe, so GDBLE ended the old one with the link. T17 then unsubscribes.
@@ -21,8 +30,6 @@ const ProfileGen = preload("res://checks/profile_gen.gd")
 
 const READS_AFTER_S := 0.45
 const READ_COUNT := 5
-## The codes a read may end with when the link drops around it.
-const READ_FAILURES := ["NOT_CONNECTED", "CANCELLED"]
 
 func _init() -> void:
 	id = "T17"
@@ -75,8 +82,9 @@ func _reads_in_flight(ctx: CheckContext) -> Array:
 	return outcomes
 
 ## Notes in `found` each read of `outcomes` (BleClient results) that didn't end as one may while
-## the link drops: a success with rw/static_read's value, or one of READ_FAILURES. detail.reads
-## lists each one's "ok" or code.
+## the link drops (R-P3-35): a success with rw/static_read's value, or a failure with a GDBLE code.
+## A failure with a harness code (HARNESS_TIMEOUT: no terminal event came), or with none, is noted
+## with that code. detail.reads lists each one's "ok" or code.
 func judge_reads(found: CheckFindings, outcomes: Array) -> void:
 	var seen := []
 	var expected: PackedByteArray = ProfileGen.CHARS["rw/static_read"].value
@@ -87,8 +95,8 @@ func judge_reads(found: CheckFindings, outcomes: Array) -> void:
 		var stage := "read %d of %d while the link dropped" % [index + 1, outcomes.size()]
 		if outcome.ok:
 			found.expect(CheckAnalysis.same_value(outcome.value, expected), "%s read %s, not %s" % [stage, outcome.value, expected])
-		elif not READ_FAILURES.has(code):
-			found.succeeded(outcome, stage) # Notes it, with its code: HARNESS_TIMEOUT if no terminal event came.
+		elif code.is_empty() or CheckResult.HARNESS_CODES.has(code):
+			found.succeeded(outcome, stage)
 	found.detail["reads"] = seen
 
 ## The virtual ms after the command at which each sign of the drop came, by name: the device's

@@ -4,8 +4,10 @@ extends "res://checks/acceptance_check.gd"
 ## T22 with SKIPPED_REQUIREMENT. Both peripherals are served by the session's one Manager (R-P3-7).
 ## - Both are connected, each with a fresh sighting (R-P3-12) and discovery on its new link
 ##   (ensure_connected() and ensure_connected_to()), and get_connected_devices() lists the two.
-## - READS interleaved reads of rw/counter_read on each give a strictly increasing count per
-##   device, and each read's event names its device (detail.counters).
+## - READS interleaved reads of rw/counter_read on each must give, per device, counts that rise by
+##   exactly one per read, and each read's event must name its device (detail.counters). Each unit
+##   counts its own reads, one per read (peripheral_state.c, as T06 relies on), so a read that
+##   landed on the other unit breaks the run of +1 even where the counts still rise (R-P3-36).
 ## - Both stream at the checks' rate (ctx.start_stream(): CheckContext.STREAM_INTERVAL_MS and
 ##   STREAM_LEN) and are subscribed. COLLECT_S of each device's samples, collected over one window,
 ##   pass CheckAnalysis.analyze_stream(samples, CheckContext.STREAM_HZ, RATE_TOLERANCE) on their own
@@ -68,7 +70,8 @@ func _read_interleaved(ctx: CheckContext, found: CheckFindings, addresses: Array
 	for address: String in addresses:
 		var values: Array = counts[address]
 		for index in range(1, values.size()):
-			if not found.expect(values[index] > values[index - 1], "%s counted %s, not strictly increasing" % [address, values]):
+			var wanted: int = (values[index - 1] + 1) & 0xFFFFFFFF
+			if not found.expect(values[index] == wanted, "%s counted %d, then %d, not %d" % [address, values[index - 1], values[index], wanted]):
 				break
 
 ## Both streams over one window, each judged on its own.
