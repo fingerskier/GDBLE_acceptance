@@ -690,6 +690,8 @@ func test_no_adapter_ci_suite_vs_full_run() -> bool:
 	check(ci_lines.size() == 2 and ci_lines[0].check == "T00" and ci_lines[0].pass == true and ci_lines[1].check == "C02"
 		and ci_lines[1].pass == true and ci_lines[1].detail.get("initialize", {}).get("code") == "ADAPTER_NOT_FOUND",
 		"the ci results hold T00 and the C02 initialize rule: %s" % [ci_lines])
+	check(ci_lines.size() == 2 and ci_lines[0].detail.get("session", "") != "" and ci_lines[0].detail.get("session") == ci_lines[1].detail.get("session"),
+		"T00 and the C02 line are one invocation's, one session (R-P3-47): %s" % [ci_lines])
 	check(FakeBle.Manager.live_count == 0, "the ci run freed its manager (live: %d)" % FakeBle.Manager.live_count)
 	said.clear()
 	var all_code: int = await CheckCli.execute(_cli(["--checks=all", "--out=" + all_out], registry, said), host)
@@ -737,8 +739,10 @@ func test_results_line_has_exact_keys() -> bool:
 		check(line.check == "T05" and line.run == 3 and line.pass == false and line.skipped == false
 			and line.error_code == "READ_FAILED" and line.ms == 0, "the result's fields: %s" % [line])
 		# JSON numbers parse as floats.
-		check(line.detail == {"bytes": "01020304", "ratio": null, "op": "read", "nested": {"65535": [null, 2.0]}},
-			"detail becomes plain JSON on every engine: %s" % [line.detail])
+		check(line.detail == {"bytes": "01020304", "ratio": null, "op": "read", "nested": {"65535": [null, 2.0]},
+			"session": line_writer.session}, "detail becomes plain JSON on every engine, with the writer's session: %s" % [line.detail])
+		check(RegEx.create_from_string("^\\d{8}T\\d{6}Z-[0-9a-f]{8}$").search(line_writer.session) != null,
+			"a session is the UTC time and 32 random bits (R-P3-47): %s" % line_writer.session)
 		check(line.os == OS.get_name() and line.arch == Engine.get_architecture_name() and line.device == OS.get_model_name()
 			and line.godot == Engine.get_version_info().string, "the host fields: %s" % [line])
 		check(RegEx.create_from_string("^\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\dZ$").search(line.ts) != null, "ts is ISO 8601 UTC: %s" % line.ts)
@@ -775,6 +779,34 @@ func test_results_line_has_exact_keys() -> bool:
 	check(_lines().all(func(each: Dictionary) -> bool: return each.keys().size() == KEYS.size()), "every line keeps the key set")
 	_remove(path_pin)
 	_remove(stamp)
+	await _finish()
+	return true
+
+## FW-4 (Codex CX10, R-P3-47): two quick invocations of a check that takes no time write lines that
+## match in every field, ts to the second at most apart, but detail.session. Every line of one
+## run() shares its session, and the next run() gets another, though the writer is the same. (At
+## this time scale a frame is far under a virtual millisecond, so every run takes 0 ms, as a real
+## T00 does.)
+func test_each_run_is_a_session_of_its_own() -> bool:
+	_start("sessions", 0.001)
+	for _invocation in 2:
+		var load_check := ScriptedCheck.new("T00")
+		load_check.repeat = 2
+		await runner.run([load_check], 0, ctx, writer)
+	var lines := _lines()
+	check(lines.size() == 4, "two runs of two repeats: %d lines" % lines.size())
+	if lines.size() == 4:
+		var sessions := lines.map(func(line: Dictionary): return line.detail.get("session"))
+		check(sessions.all(func(session) -> bool: return session is String and not session.is_empty()), "every line names its session: %s" % [sessions])
+		check(sessions[0] == sessions[1] and sessions[2] == sessions[3] and sessions[0] != sessions[2],
+			"each run is one session, and the runs differ: %s" % [sessions])
+		var alike: Array = [lines[0].duplicate(true), lines[2].duplicate(true)]
+		for line: Dictionary in alike:
+			line.detail.erase("session")
+			line.erase("ts")
+		check(alike[0] == alike[1], "the runs' first lines are otherwise alike: %s" % [alike])
+		var texts := FileAccess.get_file_as_string(writer.path).split("\n", false)
+		check(texts[0] != texts[2], "so their texts differ, and the collector keeps both:\n%s\n%s" % [texts[0], texts[2]])
 	await _finish()
 	return true
 

@@ -1,7 +1,8 @@
 class_name ResultsMode
 extends "res://app/app_mode.gd"
 ## The Results tab (spec 7.7): lists the results files under user://results/, newest first, with
-## the passes/runs per check of the selected one. Copy puts the file's text on the clipboard. Send
+## the passes/runs per check of the selected one and whether it met the pass bar, judged per
+## invocation (summarize()). Copy puts the file's text on the clipboard. Send
 ## POSTs it to `<collector URL>/results` (tools/collect.py) with the header
 ## `X-Platform-Label: <label>`; on a failure the file stays where it is and the status line reads
 ## `Send failed: <reason>`. The collector URL and the label persist in Settings. Owns no
@@ -10,6 +11,7 @@ extends "res://app/app_mode.gd"
 const _ResultsMode = preload("res://app/results_mode.gd")
 const Settings = preload("res://app/settings.gd")
 const CheckResult = preload("res://checks/check_result.gd")
+const KnownFailing = preload("res://checks/known_failing.gd")
 const ResultsWriter = preload("res://checks/results_writer.gd")
 
 ## The counts of T21 (one run of this many cycles), as tools/summarize.py counts them.
@@ -20,6 +22,8 @@ const SOAK_CYCLES := 50
 var results_dir := ResultsWriter.RESULTS_DIR
 ## Where the settings are kept.
 var settings_path := Settings.PATH
+## The ids whose bar shows "known-failing" (KnownFailing.entries()), as tools/summarize.py shows them.
+var known_failing := {}
 var url_edit: LineEdit
 var label_edit: LineEdit
 var file_list: ItemList
@@ -34,6 +38,7 @@ var _http: HTTPRequest
 var _sending := false
 
 func _ready() -> void:
+	known_failing = KnownFailing.entries()
 	var layout := VBoxContainer.new()
 	layout.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	layout.add_theme_constant_override("separation", 8)
@@ -162,14 +167,21 @@ func shutdown(_timeout_s: float = 3.0) -> void:
 	if is_instance_valid(_http):
 		_http.cancel_request()
 
-## Per check, {passes, runs, skipped} of results `lines` (parsed JSON objects), counted as
-## tools/summarize.py counts them (R-P3-15):
+## Per check, {passes, runs, skipped, bar_met} of results `lines` (parsed JSON objects, one file's),
+## counted as tools/summarize.py counts them (R-P3-15, R-P3-47):
 ## - a line with `pass: null` is an observation, not a run;
 ## - a SKIPPED_REQUIREMENT skip counts as skipped, not as a run;
 ## - every other skip is a run that did not pass;
-## - T21 is one run of SOAK_CYCLES cycles: its passes are detail.cycles_passed.
+## - T21 is one run of SOAK_CYCLES cycles: its passes are detail.cycles_passed;
+## - passes, runs and skipped add up every line, but the bar is judged per invocation: a line's
+##   session is its detail.session, and the lines without one (from before sessions) are one
+##   session, the file's. A session met the bar when passes * 10 >= runs * 9 (T21: every T21 line of
+##   it passed, the check applying its own 48/50), and bar_met is whether every session that ran
+##   the check met it: null when none did.
 static func summarize(lines: Array) -> Dictionary:
 	var checks := {}
+	## Per check, per session: {passes, runs, all_passed}.
+	var sessions := {}
 	for line in lines:
 		if not (line is Dictionary) or not line.has("check") or line.get("pass", false) == null:
 			continue
@@ -180,13 +192,52 @@ static func summarize(lines: Array) -> Dictionary:
 			entry.skipped += 1
 			if line.get("error_code", "") == CheckResult.SKIPPED_REQUIREMENT:
 				continue
-		entry.runs += SOAK_CYCLES if line.check == SOAK_CHECK else 1
+		if not sessions.has(line.check):
+			sessions[line.check] = {}
+		var session := _session_of(line)
+		var tally: Dictionary = sessions[line.check].get(session, {"passes": 0, "runs": 0, "all_passed": true})
+		sessions[line.check][session] = tally
+		var passes := 0
+		var runs := 1
 		if line.check == SOAK_CHECK:
 			var detail = line.get("detail", {})
-			entry.passes += int(detail.get("cycles_passed", 0)) if detail is Dictionary else 0
+			passes = int(detail.get("cycles_passed", 0)) if detail is Dictionary else 0
+			runs = SOAK_CYCLES
 		elif line.get("pass", false) == true and not skipped:
-			entry.passes += 1
+			passes = 1
+		entry.passes += passes
+		entry.runs += runs
+		tally.passes += passes
+		tally.runs += runs
+		tally.all_passed = tally.all_passed and line.get("pass", false) == true and not skipped
+	for check_id in checks:
+		var judged: Array = sessions.get(check_id, {}).values()
+		var met = null
+		if not judged.is_empty():
+			met = judged.all(func(tally: Dictionary) -> bool: return _session_met(check_id, tally))
+		checks[check_id]["bar_met"] = met
 	return checks
+
+## Whether one session's tally of `check_id` met the bar.
+static func _session_met(check_id: String, tally: Dictionary) -> bool:
+	if check_id == SOAK_CHECK:
+		return tally.all_passed
+	return tally.passes * 10 >= tally.runs * 9
+
+## How summarize() shows a check's bar, as tools/summarize.py does: known-failing for a listed id,
+## else skipped (no session ran it), yes or no.
+static func bar_text(check_id: String, entry: Dictionary, known: Dictionary) -> String:
+	if known.has(check_id):
+		return "known-failing"
+	if entry.get("bar_met") == null:
+		return "skipped"
+	return "yes" if entry.bar_met else "no"
+
+## A line's detail.session, or "" for a line from before sessions.
+static func _session_of(line: Dictionary) -> String:
+	var detail = line.get("detail", {})
+	var session = detail.get("session", "") if detail is Dictionary else ""
+	return session if session is String else ""
 
 func _show_summary() -> void:
 	summary_list.clear()
@@ -204,7 +255,8 @@ func _show_summary() -> void:
 	ids.sort()
 	for check_id in ids:
 		var entry: Dictionary = counts[check_id]
-		summary_list.add_item("%s  %d/%d  (skipped %d)" % [check_id, entry.passes, entry.runs, entry.skipped])
+		summary_list.add_item("%s  %d/%d  (skipped %d)  bar met: %s" % [check_id, entry.passes, entry.runs, entry.skipped,
+			_ResultsMode.bar_text(check_id, entry, known_failing)])
 	status.text = "%d lines, %d checks." % [lines.size(), ids.size()]
 
 func _send_failed(reason: String) -> bool:

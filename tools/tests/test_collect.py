@@ -61,6 +61,19 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(1, len(files))
         self.assertEqual(extended, files[0].read_text(encoding="utf-8"))
 
+    def test_two_invocations_lines_are_both_kept(self):
+        """FW-4 (Codex CX10, R-P3-47): two quick invocations can write lines alike in every field,
+        ts to the second included, but detail.session. The dedupe keeps both, and a re-send of
+        either still adds nothing."""
+        lines = [json.dumps({"check": "T00", "run": 1, "pass": True, "ms": 0, "detail": {"session": session},
+                             "addon": {"source_commit": COMMIT}, "ts": "2026-11-28T10:00:00Z"})
+                 for session in ("20261128T100000Z-0000000a", "20261128T100000Z-0000000b")]
+        self.assertEqual((201, {"lines": 1, "added": 1}), self.post(lines[0] + "\n"))
+        self.assertEqual((201, {"lines": 1, "added": 1}), self.post(lines[1] + "\n"))
+        both = lines[0] + "\n" + lines[1] + "\n"
+        self.assertEqual((201, {"lines": 2, "added": 0}), self.post(both))
+        self.assertEqual(both, self.written()[0].read_text(encoding="utf-8"))
+
     def test_duplicate_lines_within_one_post_are_added_once(self):
         line = result_line("T05", 1)
         self.assertEqual((201, {"lines": 2, "added": 1}), self.post(line + "\n" + line + "\n"))

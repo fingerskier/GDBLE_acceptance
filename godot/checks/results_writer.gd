@@ -7,6 +7,12 @@ extends RefCounted
 ## `detail` is made plain JSON first, the same on every engine: packed byte arrays become lowercase
 ## hex strings, other packed arrays arrays, StringNames strings, dictionary keys strings, and NaN
 ## or infinite floats null (Godot 4.2.2 would write invalid JSON for those).
+##
+## Every line's detail.session names the invocation it belongs to (R-P3-47): the start time and
+## random hex, unique per invocation. The runner gives each run() a new one, and a writer starts with
+## one of its own, so ChecksMode's writer per manual-check Record makes each manual line its own
+## session. Lines of two invocations never share it, so the collector's exact-text dedupe keeps both
+## even when everything else matches, and the summaries judge the pass bar per invocation.
 
 const CheckResult = preload("res://checks/check_result.gd")
 const ProfileGen = preload("res://checks/profile_gen.gd")
@@ -36,6 +42,8 @@ var refused := 0
 ## Lines that could not be written, and the last reason.
 var failed := 0
 var last_error := ""
+## detail.session of the lines written from now on: new_session() at first, a new one per run().
+var session := new_session()
 
 ## `results_path` may be relative to the working directory (the project under --path).
 func _init(results_path: String, results_meta: Dictionary) -> void:
@@ -50,9 +58,11 @@ func write(check_id: String, run: int, result: CheckResult, from_generation := -
 	if from_generation != -1 and generation != -1 and from_generation != generation:
 		refused += 1
 		return
+	var detail: Dictionary = _plain(result.detail)
+	detail["session"] = session
 	var line := {
 		"check": check_id, "run": run, "pass": result.passed, "skipped": result.skipped, "ms": result.ms,
-		"error_code": result.error_code, "detail": _plain(result.detail),
+		"error_code": result.error_code, "detail": detail,
 	}
 	for key in ["addon", "godot", "os", "arch", "device", "peripheral", "app_commit"]:
 		line[key] = meta.get(key)
@@ -100,6 +110,12 @@ static func peripheral_meta(peripheral_info: Dictionary) -> Dictionary:
 		"fw": peripheral_info.get("fw"),
 		"board": peripheral_info.get("board"),
 	}
+
+## A new invocation id: the UTC time and 32 random bits, as 20261128T041500Z-1a2b3c4d. Godot seeds
+## randi() at startup, so two processes started in the same second still differ.
+static func new_session() -> String:
+	var now := Time.get_datetime_string_from_system(true).replace("-", "").replace(":", "")
+	return "%sZ-%08x" % [now, randi()]
 
 ## <os>-<arch>, lowercase: macos-arm64, linux-x86_64.
 static func default_label() -> String:

@@ -57,7 +57,9 @@ On Godot 4.2.2 a run that abandons a check after a timeout leaves that check's c
 
 ### Pass bar and known-failing checks
 
-A check passes with at least 9 of its 10 runs; T21 needs 48 of 50 cycles and T19 3 of 3. A candidate platform may be one pass below macOS. `godot/checks/known_failing.json` maps a check id to its issue link or reason: those checks are left out of the 9/10 rule and the exit code but are still listed (spec 7.8). The file is `{}` until a hardware run confirms a defect that also fails on the macOS baseline.
+A check passes with at least 9 of its 10 runs; T21 needs 48 of 50 cycles and T19 3 of 3. A candidate platform may be one pass below macOS.
+
+Every results line carries `detail.session`, an id unique per invocation: the UTC start time and random hex, one per CLI run, per Run in the Checks tab, and per manual-check Record (R-P3-47). So the collector's exact-text dedupe (R-P3-40) keeps two invocations' lines however alike they are, and a re-send still adds nothing. The bar is judged per invocation, as the harness judges it (R-P3-15): `tools/summarize.py` and the Results tab evaluate it per (check, session), and `bar met` means every session met its bar, so one invocation's 2/3 of T19 is not hidden by three others' 3/3 (`passes/runs` still adds every line up). Lines without a session, from older files, count as one session per file. `godot/checks/known_failing.json` maps a check id to its issue link or reason: those checks are left out of the 9/10 rule and the exit code but are still listed (spec 7.8). The file is `{}` until a hardware run confirms a defect that also fails on the macOS baseline.
 
 ### Notes on single checks
 

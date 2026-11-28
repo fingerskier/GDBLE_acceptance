@@ -19,6 +19,9 @@ extends Node
 ##    fail(HARNESS_TIMEOUT), freezes and frees the session's client, then replaces the manager: the
 ##    old one is freed, and gone, before manager_factory makes the new one (R-P3-7).
 ## The repeat override replaces only the default repeat count (AcceptanceCheck.DEFAULT_REPEAT).
+## Each run() is one invocation: its lines carry a detail.session of their own (the writer's
+## new_session(), R-P3-47), so the pass bar is judged per invocation, as R-P3-15 sets it, in the
+## summaries of results files too.
 ##
 ## Abandoned work (R-P3-17). Every step (discovery, a preparation, a repeat, a replacement) has a
 ## generation and a context of its own (CheckContext.for_step()). A timeout or cancel() retires that
@@ -82,6 +85,8 @@ func run(checks: Array, repeat_override: int, ctx: CheckContext, writer: Results
 	_cancelled = false
 	_session = ctx
 	_writer = writer
+	if _writer != null:
+		_writer.session = ResultsWriter.new_session()
 	_discovery_errors = {}
 	if ctx.host == null:
 		ctx.host = self

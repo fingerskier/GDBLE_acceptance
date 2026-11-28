@@ -1,0 +1,42 @@
+{"check": "T05", "run": 1, "pass": true, "skipped": false, "error_code": "", "detail": {"session": "20261128T100000Z-0000000a"}}
+{"check": "T05", "run": 2, "pass": true, "skipped": false, "error_code": "", "detail": {"session": "20261128T100000Z-0000000a"}}
+{"check": "T05", "run": 3, "pass": true, "skipped": false, "error_code": "", "detail": {"session": "20261128T100000Z-0000000a"}}
+{"check": "T05", "run": 4, "pass": true, "skipped": false, "error_code": "", "detail": {"session": "20261128T100000Z-0000000a"}}
+{"check": "T05", "run": 5, "pass": true, "skipped": false, "error_code": "", "detail": {"session": "20261128T100000Z-0000000a"}}
+{"check": "T05", "run": 6, "pass": true, "skipped": false, "error_code": "", "detail": {"session": "20261128T100000Z-0000000a"}}
+{"check": "T05", "run": 7, "pass": true, "skipped": false, "error_code": "", "detail": {"session": "20261128T100000Z-0000000a"}}
+{"check": "T05", "run": 8, "pass": true, "skipped": false, "error_code": "", "detail": {"session": "20261128T100000Z-0000000a"}}
+{"check": "T05", "run": 9, "pass": true, "skipped": false, "error_code": "", "detail": {"session": "20261128T100000Z-0000000a"}}
+{"check": "T05", "run": 10, "pass": false, "skipped": false, "error_code": "READ_FAILED", "detail": {"session": "20261128T100000Z-0000000a"}}
+{"check": "T19", "run": 1, "pass": true, "skipped": false, "error_code": "", "detail": {"session": "20261128T100000Z-0000000a"}}
+{"check": "T19", "run": 2, "pass": true, "skipped": false, "error_code": "", "detail": {"session": "20261128T100000Z-0000000a"}}
+{"check": "T19", "run": 3, "pass": false, "skipped": false, "error_code": "TIMEOUT", "detail": {"session": "20261128T100000Z-0000000a"}}
+{"check": "T21", "run": 1, "pass": true, "skipped": false, "error_code": "", "detail": {"cycles_passed": 49, "session": "20261128T100000Z-0000000a"}}
+{"check": "T22", "run": 1, "pass": false, "skipped": true, "error_code": "SKIPPED_REQUIREMENT", "detail": {"session": "20261128T100000Z-0000000a"}}
+{"check": "M04", "run": 1, "pass": null, "skipped": false, "error_code": "", "detail": {"note": "the ID survived a relaunch", "session": "20261128T100000Z-0000000a"}}
+{"check": "T05", "run": 1, "pass": true, "skipped": false, "error_code": "", "detail": {"session": "20261128T100000Z-0000000b"}}
+{"check": "T05", "run": 2, "pass": true, "skipped": false, "error_code": "", "detail": {"session": "20261128T100000Z-0000000b"}}
+{"check": "T05", "run": 3, "pass": true, "skipped": false, "error_code": "", "detail": {"session": "20261128T100000Z-0000000b"}}
+{"check": "T05", "run": 4, "pass": true, "skipped": false, "error_code": "", "detail": {"session": "20261128T100000Z-0000000b"}}
+{"check": "T05", "run": 5, "pass": true, "skipped": false, "error_code": "", "detail": {"session": "20261128T100000Z-0000000b"}}
+{"check": "T05", "run": 6, "pass": true, "skipped": false, "error_code": "", "detail": {"session": "20261128T100000Z-0000000b"}}
+{"check": "T05", "run": 7, "pass": true, "skipped": false, "error_code": "", "detail": {"session": "20261128T100000Z-0000000b"}}
+{"check": "T05", "run": 8, "pass": true, "skipped": false, "error_code": "", "detail": {"session": "20261128T100000Z-0000000b"}}
+{"check": "T05", "run": 9, "pass": true, "skipped": false, "error_code": "", "detail": {"session": "20261128T100000Z-0000000b"}}
+{"check": "T05", "run": 10, "pass": true, "skipped": false, "error_code": "", "detail": {"session": "20261128T100000Z-0000000b"}}
+{"check": "T19", "run": 1, "pass": true, "skipped": false, "error_code": "", "detail": {"session": "20261128T100000Z-0000000b"}}
+{"check": "T19", "run": 2, "pass": true, "skipped": false, "error_code": "", "detail": {"session": "20261128T100000Z-0000000b"}}
+{"check": "T19", "run": 3, "pass": true, "skipped": false, "error_code": "", "detail": {"session": "20261128T100000Z-0000000b"}}
+{"check": "T21", "run": 1, "pass": false, "skipped": false, "error_code": "CONNECTION_FAILED", "detail": {"cycles_passed": 47, "session": "20261128T100000Z-0000000b"}}
+{"check": "T22", "run": 1, "pass": false, "skipped": true, "error_code": "SKIPPED_REQUIREMENT", "detail": {"session": "20261128T100000Z-0000000b"}}
+{"check": "T06", "run": 1, "pass": false, "skipped": true, "error_code": "PERIPHERAL_NOT_FOUND", "detail": {"session": "20261128T100000Z-0000000b"}}
+{"check": "T19", "run": 1, "pass": true, "skipped": false, "error_code": "", "detail": {"session": "20261128T100000Z-0000000c"}}
+{"check": "T19", "run": 2, "pass": true, "skipped": false, "error_code": "", "detail": {"session": "20261128T100000Z-0000000c"}}
+{"check": "T19", "run": 3, "pass": true, "skipped": false, "error_code": "", "detail": {"session": "20261128T100000Z-0000000c"}}
+{"check": "T19", "run": 1, "pass": true, "skipped": false, "error_code": "", "detail": {"session": "20261128T100000Z-0000000d"}}
+{"check": "T19", "run": 2, "pass": true, "skipped": false, "error_code": "", "detail": {"session": "20261128T100000Z-0000000d"}}
+{"check": "T19", "run": 3, "pass": true, "skipped": false, "error_code": "", "detail": {"session": "20261128T100000Z-0000000d"}}
+{"check": "T05", "run": 1, "pass": true, "skipped": false, "error_code": "", "detail": {}}
+{"check": "T07", "run": 1, "pass": false, "skipped": false, "error_code": "WRITE_FAILED", "detail": {}}
+{"check": "M01", "run": 1, "pass": true, "skipped": false, "error_code": "", "detail": {"note": "denied cleanly", "session": "20261128T101500Z-0000000e"}}
+{"check": "M01", "run": 1, "pass": false, "skipped": false, "error_code": "", "detail": {"note": "crashed", "session": "20261128T101600Z-0000000f"}}

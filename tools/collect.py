@@ -11,6 +11,7 @@ Phones can't write into the repo, so the app's Results screen POSTs a results fi
         <out>/<label>/<YYYY-MM-DD>-<commit7>.jsonl and the answer is 201 {"lines": n, "added": m}.
         Re-sends are idempotent (R-P3-40): only lines whose exact text is not already in the file,
         or earlier in the same POST, are appended; `lines` counts those received, `added` those written.
+        Two invocations' lines always differ in detail.session (R-P3-47), so both are kept.
         Otherwise the answer is 400 and nothing is written.
         The date is the UTC date of the POST; commit7 is the first line's addon.source_commit[:7],
         or "unknown" when that is missing, null or not alphanumeric (it names a file).

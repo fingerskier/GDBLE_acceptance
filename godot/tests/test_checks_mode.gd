@@ -284,6 +284,10 @@ func test_manual_checks_write_through_the_results_writer() -> bool:
 	check(lines[1].check == "M02" and lines[1].pass == false, "M02: %s" % [lines[1]])
 	check(lines[2].check == "M04" and lines[2].has("pass") and lines[2].pass == null and lines[2].detail.note == "ID survived a relaunch", "M04: %s" % [lines[2]])
 	check(lines[0].keys().size() == 15 and lines[0].has("addon") and lines[0].has("ts") and lines[0].has("peripheral"), "a manual line has the shared keys")
+	var sessions := lines.map(func(line: Dictionary): return line.detail.get("session", ""))
+	check(sessions.all(func(session) -> bool: return session is String and not session.is_empty())
+		and sessions[0] != sessions[1] and sessions[1] != sessions[2] and sessions[0] != sessions[2],
+		"each recorded line is a session of its own (R-P3-47): %s" % [sessions])
 	await _finish()
 	return true
 

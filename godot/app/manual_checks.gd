@@ -4,6 +4,11 @@ extends VBoxContainer
 ## as the automated ones. M01 to M03 take Pass or Fail and a note. M04 is an observation, not a
 ## pass or fail, so it takes a note only and records `pass: null` (CheckResult.passed null).
 ## A line is written with run = 1, without a generation: a manual check is not a runner step.
+##
+## Each recorded line is a session of its own (detail.session, R-P3-47): record() gives the writer a
+## new session before it writes. A manual check has no repeat count, so one recording is the
+## invocation whose bar the summaries judge, and two recordings, say the same check recorded twice
+## within a second, never collapse into one in the collector.
 
 const CheckResult = preload("res://checks/check_result.gd")
 const ResultsWriter = preload("res://checks/results_writer.gd")
@@ -50,6 +55,7 @@ func record(check_id: String, passed: Variant, note: String) -> bool:
 	var failed_before: int = writer.failed
 	var result := CheckResult.ok({"note": note})
 	result.passed = passed
+	writer.session = ResultsWriter.new_session()
 	writer.write(check_id, 1, result)
 	if writer.failed > failed_before:
 		return false
