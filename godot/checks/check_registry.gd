@@ -7,6 +7,12 @@ extends RefCounted
 const AcceptanceCheck = preload("res://checks/acceptance_check.gd")
 
 const TABLE: Array = [
+	["T00", "res://checks/t/t00_load.gd"],
+	["T01", "res://checks/t/t01_adapter.gd"],
+	["T02", "res://checks/t/t02_scan.gd"],
+	["T03", "res://checks/t/t03_scan_busy.gd"],
+	["T04", "res://checks/t/t04_connect.gd"],
+	["T05", "res://checks/t/t05_discover.gd"],
 ]
 
 ## A new instance of every check in TABLE, in table order.

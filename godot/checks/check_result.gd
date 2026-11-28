@@ -12,6 +12,9 @@ const SKIPPED_REQUIREMENT := "SKIPPED_REQUIREMENT"
 ## A check's run() returned something other than a CheckResult, as a script error inside it makes
 ## it do. Not a GDBLE code, and not one of the three above: it means the check itself is broken.
 const HARNESS_ERROR := "HARNESS_ERROR"
+## A check's expectation failed although no call it made reported an error: what GDBLE reported
+## (a value, a signal, an ID) did not match the spec or the profile. detail.problems says how.
+const MISMATCH := "MISMATCH"
 
 ## true or false; null marks an observation that is neither (a manual check such as M04).
 var passed: Variant = false
