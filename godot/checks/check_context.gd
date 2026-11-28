@@ -128,11 +128,11 @@ func retire() -> void:
 func is_stale() -> bool:
 	return _stale
 
-## Starts a run's audit, so T20 judges only the requests of the run that begins (R3): the Checks
-## tab's session context, and its client, outlive their runs. It lets go of the ledgers of the
-## clients earlier runs freed or abandoned, and starts the session client's ledger on its next run
-## (EventLedger.begin_run()). CheckRunner.run() calls it on the session first; the CLI's context is
-## new for its one run, so there it changes nothing.
+## Starts a run's audit, so T20 judges only the evidence that arrives during the run that begins
+## (R3, R-P3-56): the Checks tab's session context, and its client, outlive their runs. It lets go
+## of the ledgers of the clients earlier runs freed or abandoned, and starts the session client's
+## ledger on its next run (EventLedger.begin_run()). CheckRunner.run() calls it on the session
+## first; the CLI's context is new for its one run, so there it changes nothing.
 func begin_run() -> void:
 	retired_ledgers = []
 	abandoned_ledgers = []

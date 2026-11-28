@@ -4,8 +4,8 @@ extends "res://tests/test_case.gd"
 ## one an abandoned client saw), T21 (failing connects), T22 (a misrouted counter read, stalled
 ## streams, a stream on the wrong device) and T23 (a peripheral that keeps its alternate
 ## advertising set); T22 skipped without a second peripheral; T20 after later ids, with no client
-## left, and judging only its own run of a session that runs again (R3); the reconnect counts; and
-## their registry rows. Every rig is freed at the end, and
+## left, judging only its own run of a session that runs again (R3), and naming an ID a later run
+## reused (R3b); the reconnect counts; and their registry rows. Every rig is freed at the end, and
 ## no FakeBle manager outlives a test or ever has company (R-P3-7). Each test's time scale keeps a
 ## long frame from deciding it (R-P3-27): the file also passes with run_tests.gd's
 ## --frame-delay-ms=25.
@@ -51,22 +51,27 @@ const TITLES := {
 
 ## Reads once while GDBLE doubles each read's terminal event, then starts a read whose terminal
 ## event comes too late and sleeps past its own timeout: the runner abandons it with that read in
-## flight, and its client with it (R-P3-50).
+## flight, and its client with it (R-P3-50). With `reused_id`, GDBLE also hands the doubled read
+## that ID again (FakeBle's reuse_id).
 class DoubledThenAbandoned extends "res://checks/acceptance_check.gd":
 	var faults: Dictionary
+	var reuse := 0
 	## The IDs of the doubled read and of the one in flight at the abandonment.
 	var doubled_id := 0
 	var late_id := 0
 
-	func _init(shared_faults: Dictionary) -> void:
+	func _init(shared_faults: Dictionary, reused_id := 0) -> void:
 		id = "T05"
 		requires = PackedStringArray(["peripheral"])
 		repeat = 1
 		timeout_s = 5.0
 		faults = shared_faults
+		reuse = reused_id
 
 	func run(ctx: CheckContext) -> CheckResult:
 		var static_read := ctx.uuids("rw/static_read")
+		if reuse > 0:
+			faults["reuse_id"] = reuse
 		faults["double_terminal"] = &"read"
 		var doubled: Dictionary = await ctx.client.read(ctx.device, static_read[0], static_read[1])
 		doubled_id = doubled.id
@@ -75,6 +80,33 @@ class DoubledThenAbandoned extends "res://checks/acceptance_check.gd":
 		faults["delay_terminal_ms"] = 60000
 		late_id = ctx.client.start_read(ctx.device, static_read[0], static_read[1])
 		await ctx.clock.sleep(60.0)
+		return CheckResult.ok()
+
+
+## Reads rw/static_read once, and keeps the read's ID. With `reused_id`, GDBLE hands the read that
+## ID again (FakeBle's reuse_id), an ID an earlier request on the Manager had, and doubles its
+## terminal event: Codex's case for R3b (R-P3-56 (a), (d)).
+class ReadOnce extends "res://checks/acceptance_check.gd":
+	var faults: Dictionary
+	var reuse := 0
+	var read_id := 0
+
+	func _init(shared_faults: Dictionary, reused_id := 0) -> void:
+		id = "T05"
+		requires = PackedStringArray(["peripheral"])
+		repeat = 1
+		faults = shared_faults
+		reuse = reused_id
+
+	func run(ctx: CheckContext) -> CheckResult:
+		var static_read := ctx.uuids("rw/static_read")
+		if reuse > 0:
+			faults["reuse_id"] = reuse
+			faults["double_terminal"] = &"read"
+		var done: Dictionary = await ctx.client.read(ctx.device, static_read[0], static_read[1])
+		if reuse > 0:
+			faults.erase("double_terminal")
+		read_id = done.id
 		return CheckResult.ok()
 
 
@@ -386,6 +418,46 @@ func test_t20_leaves_out_the_clients_of_earlier_runs() -> bool:
 	var audit: Dictionary = lines.back().get("detail", {}) if lines.size() == 2 else {}
 	check(audit.get("clients", 0) == 2 and not audit.has("abandoned") and not audit.has("violations"),
 		"it audited the two clients the second run's T02 freed, and none of the first run's: %s" % [audit])
+	await _finish()
+	return true
+
+## R3b (Codex, R-P3-56): a run's T20 judges every request of its run, including one whose ID an
+## earlier run's request already had. The first run's read is clean, and its T20 passes. In the
+## second run, GDBLE hands a read that read's ID again and doubles its terminal event; that run's
+## T20 names the reuse and the two terminal events, on the session client both runs used.
+func test_t20_names_an_id_a_later_run_reused() -> bool:
+	rig = CheckRig.new("t20_reused")
+	var first_read := ReadOnce.new(rig.faults)
+	var first: Dictionary = await rig.run([first_read, T20.new()], 1)
+	check(first.get("T20") == _entry(1, 1, 0, ""), "the first run's T20 passed: %s\n%s" % [first, _problems()])
+	var again := ReadOnce.new(rig.faults, first_read.read_id)
+	var second: Dictionary = await rig.run([again, T20.new()], 1)
+	check(first_read.read_id > 0 and again.read_id == first_read.read_id, "the second run's read got the first's ID: %d, %d" % [first_read.read_id, again.read_id])
+	check(second.get("T20") == _entry(0, 1, 0, CheckResult.MISMATCH), "the second run's T20 failed: %s" % [second])
+	var lines := _lines_of("T20")
+	var audit: Dictionary = lines.back().get("detail", {}) if lines.size() == 2 else {}
+	check(audit.get("violations", []) == ["client 1 (session): id %d (read, device aa:bb:cc:dd:ee:01): 2 terminal events, and an earlier run's request returned that ID too" % again.read_id],
+		"it names the reused ID and its two terminal events: %s" % [audit])
+	await _finish()
+	return true
+
+## R3b: the same reuse on a client the second run then abandons is evidence that run's T20 keeps
+## (R-P3-50 within the run), while the read in flight at the abandonment stays exempt.
+func test_t20_names_a_reused_id_on_a_client_abandoned_in_its_run() -> bool:
+	rig = CheckRig.new("t20_reused_abandoned")
+	var first_read := ReadOnce.new(rig.faults)
+	var first: Dictionary = await rig.run([first_read, T20.new()], 1)
+	check(first.get("T20") == _entry(1, 1, 0, ""), "the first run's T20 passed: %s\n%s" % [first, _problems()])
+	var abandoned := DoubledThenAbandoned.new(rig.faults, first_read.read_id)
+	var second: Dictionary = await rig.run([abandoned, T20.new()], 1)
+	check(second.get("T05") == _entry(0, 1, 0, CheckResult.HARNESS_TIMEOUT), "the second run's check was abandoned at its timeout: %s" % [second])
+	check(abandoned.doubled_id == first_read.read_id, "its doubled read got the first run's read's ID: %d, %d" % [abandoned.doubled_id, first_read.read_id])
+	check(second.get("T20") == _entry(0, 1, 0, CheckResult.MISMATCH), "the second run's T20 failed: %s" % [second])
+	var lines := _lines_of("T20")
+	var audit: Dictionary = lines.back().get("detail", {}) if lines.size() == 2 else {}
+	check(audit.get("violations", []) == ["client 1 (abandoned): id %d (read, device aa:bb:cc:dd:ee:01): 2 terminal events, and an earlier run's request returned that ID too" % abandoned.doubled_id],
+		"it names the reuse from the abandoned client, and spares the read in flight: %s" % [audit])
+	check(audit.get("clients") == 2.0 and audit.get("abandoned") == 1.0, "it audited the abandoned client and the replacement: %s" % [audit])
 	await _finish()
 	return true
 

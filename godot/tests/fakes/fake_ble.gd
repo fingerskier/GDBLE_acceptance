@@ -164,6 +164,9 @@ class Manager extends Node:
 	##   subscriptions are dropped (its pump's cleanup unsubscribes each), so an unsubscribe then gives
 	##   "already_unsubscribed", and none of its notifications arrive afterwards. An injected
 	##   condition with GDBLE's response mirrored, for T09.
+	## - reuse_id: int. The next request on this Manager or one of its devices gets that ID again,
+	##   once (the fault is then erased): IDs are unique within a Manager (docs/API_CONTRACT.md), so
+	##   this is an injected GDBLE defect, for T20 (R-P3-56).
 	## The double_terminal and drop_terminal faults apply to what the Manager emits: every
 	## accepted request's events, and its own rejections.
 	var faults: Dictionary = {}
@@ -214,6 +217,7 @@ class Manager extends Node:
 		clock = virtual_clock if virtual_clock != null else VirtualClock.new()
 		peripherals = nearby
 		live_count += 1
+		_ids.manager = weakref(self)
 
 	func _notification(what: int) -> void:
 		if what == NOTIFICATION_PREDELETE:
@@ -1415,8 +1419,15 @@ class Session extends RefCounted:
 ## A Manager's request IDs (GDBLE's CoreClient counter), shared with its devices.
 class IdSource extends RefCounted:
 	var _last := 0
+	## The Manager whose faults it reads (reuse_id), weakly: its devices keep the IDs after it is freed.
+	var manager: WeakRef
 
 	func next() -> int:
+		var issuer = manager.get_ref() if manager != null else null
+		if issuer != null and issuer.faults.has("reuse_id"):
+			var again: int = issuer.faults["reuse_id"]
+			issuer.faults.erase("reuse_id")
+			return again
 		_last += 1
 		return _last
 
