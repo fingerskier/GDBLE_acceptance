@@ -305,6 +305,47 @@ func test_frozen_client_parks_its_calls() -> bool:
 	await _finish()
 	return true
 
+## R-P3-20: the client keeps the subscriptions GDBLE confirmed and nothing has ended since, by
+## device. An unsubscribe, a local disconnect and a remote one end them; a refused subscribe
+## starts none, and an "already_subscribed" one adds nothing.
+func test_active_subscriptions_follow_the_link() -> bool:
+	_start()
+	var device = await _connect()
+	var key := ADDRESS.to_lower()
+	var notify := _uuids("notify/notify")
+	var stream := _uuids("gdble_extras/stream")
+	var refused := _uuids("notify/refused_notify")
+	check(client.active_subscriptions().is_empty(), "nothing is active before a subscribe: %s" % [client.active_subscriptions()])
+	check((await client.subscribe(device, notify[0], notify[1])).ok, "subscribe notify/notify")
+	check((await client.subscribe(device, stream[0], stream[1])).ok, "subscribe gdble_extras/stream")
+	var again: Dictionary = await client.subscribe(device, notify[0], notify[1])
+	check(again.ok and again.value == "already_subscribed", "subscribing again: %s" % [again])
+	var refusal: Dictionary = await client.subscribe(device, refused[0], refused[1])
+	check(refusal.error.code == "SUBSCRIBE_FAILED", "the refused subscribe fails: %s" % [refusal.error])
+	check(client.active_subscriptions() == {key: [notify, stream]},
+		"both subscriptions, oldest first, by GDBLE's address: %s" % [client.active_subscriptions()])
+	var copy := client.active_subscriptions()
+	copy[key].clear()
+	check(client.active_subscriptions() == {key: [notify, stream]}, "it hands out a copy")
+	check((await client.unsubscribe(device, notify[0], notify[1])).ok, "unsubscribe notify/notify")
+	check(client.active_subscriptions() == {key: [stream]}, "an unsubscribe ends one: %s" % [client.active_subscriptions()])
+	check((await client.disconnect_device(device)).ok, "disconnect_device")
+	check(client.active_subscriptions().is_empty(), "a local disconnect ends the rest: %s" % [client.active_subscriptions()])
+	check((await client.reconnect_device(ADDRESS)).ok and (await client.discover(device)).ok, "reconnect and discover")
+	check((await client.subscribe(device, stream[0], stream[1])).ok, "subscribe gdble_extras/stream again")
+	check(client.active_subscriptions() == {key: [stream]}, "a new link's subscription: %s" % [client.active_subscriptions()])
+	await _command("control/control_point", PackedByteArray([ProfileGen.OPCODES.btleplug.trigger_disconnect]))
+	for _frame in 300:
+		if not device.is_connected():
+			break
+		await tree.process_frame
+	await tree.process_frame # The deferred disconnect/received reaches the client.
+	check(not device.is_connected() and client.active_subscriptions().is_empty(),
+		"a remote disconnect ends it too: %s" % [client.active_subscriptions()])
+	check(client.ledger.violations().is_empty(), "ledger: %s" % [client.ledger.violations()])
+	await _finish()
+	return true
+
 ## Builds a fresh rig: a clock at TIME_SCALE, one peripheral, a manager and a client.
 func _start() -> void:
 	check(FakeBle.Manager.live_count == 0, "a FakeBle manager from an earlier test is still alive (live: %d)" % FakeBle.Manager.live_count)

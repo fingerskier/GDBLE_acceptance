@@ -10,9 +10,11 @@ extends Node
 ##    skipped: PERIPHERAL_NOT_FOUND for the peripheral, SKIPPED_REQUIREMENT for the second
 ##    peripheral or a manual check.
 ## 3. Prepares each repeat of a check that needs the peripheral, except T00, T01 and T20, with
-##    ctx.reset_peripheral(). A check that starts disconnected is then disconnected, and gets
-##    ADVERTISING_RESUME_S, since the Pico W advertises only while unconnected. A preparation that
-##    fails is the repeat's result.
+##    ctx.reset_peripheral(): it first ends every subscription the session's client still holds
+##    (ctx.drop_subscriptions(), R-P3-20), since the peripheral's reset keeps a link's CCCs, so no
+##    subscription a repeat made outlives it. A check that starts disconnected is then
+##    disconnected, and gets ADVERTISING_RESUME_S, since the Pico W advertises only while
+##    unconnected. A preparation that fails is the repeat's result.
 ## 4. Races each repeat against check.timeout_s on the session clock. A timeout records
 ##    fail(HARNESS_TIMEOUT), freezes and frees the session's client, then replaces the manager: the
 ##    old one is freed, and gone, before manager_factory makes the new one (R-P3-7).

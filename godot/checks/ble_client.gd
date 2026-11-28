@@ -264,6 +264,17 @@ func disconnect_device(device, timeout_s := CALL_TIMEOUT_S) -> Dictionary:
 	var id := _submit_disconnect(device)
 	return await _request(id, &"disconnect", _source(device), timeout_s)
 
+## The subscriptions GDBLE confirmed to this client that nothing has ended since, by GDBLE's
+## normalized device address: {address: [[service_uuid, characteristic_uuid], ...]}, each device's
+## oldest first, as a copy. An unsubscribe or a disconnect, local or remote, ends them. The runner
+## ends the ones a repeat leaves before the next repeat (CheckContext.drop_subscriptions(), R-P3-20).
+func active_subscriptions() -> Dictionary:
+	var active := {}
+	for address: String in _subscriptions:
+		if not _subscriptions[address].is_empty():
+			active[address] = _subscriptions[address].duplicate(true)
+	return active
+
 ## Awaits the terminal event of a request the caller made itself, such as
 ## manager.disconnect_device(address) or a second initialize(), from the ID its GDBLE method
 ## returned. `device` is the BleDevice the request went to, or null for the Manager. Call it

@@ -13,6 +13,8 @@ extends RefCounted
 ## timer, a frame or another object's signal would let it resume, against a context that offers no
 ## client, device or session data any more; a client kept from before is frozen, and a kept device
 ## still reaches the hardware while its manager lives.
+## The next repeat's preparation ends any subscription a run leaves (R-P3-20), so a check needs to
+## unsubscribe only where its spec flow says to.
 
 const CheckContext = preload("res://checks/check_context.gd")
 const CheckResult = preload("res://checks/check_result.gd")

@@ -182,9 +182,13 @@ func btleplug(op: StringName, args := PackedByteArray()) -> Dictionary:
 func gdble(op: StringName, args := PackedByteArray()) -> Dictionary:
 	return await _command("gdble", op, args, "gdble_extras/gdble_control")
 
-## ensure_connected(), then btleplug reset_state and gdble stream_stop (spec 7.4). Returns the
-## first failure, or the last write's result.
+## A repeat's preparation (spec 7.4): drop_subscriptions() (R-P3-20), ensure_connected(), then
+## btleplug reset_state and gdble stream_stop. Returns the first failure, or the last write's
+## result.
 func reset_peripheral() -> Dictionary:
+	var dropped := await drop_subscriptions()
+	if not dropped.ok:
+		return dropped
 	var connected := await ensure_connected()
 	if not connected.ok:
 		return connected
@@ -192,6 +196,33 @@ func reset_peripheral() -> Dictionary:
 	if not reset.ok:
 		return reset
 	return await gdble(&"stream_stop")
+
+## Ends every subscription the session's client still holds (R-P3-20). The peripheral's reset
+## (btleplug reset_state, the firmware's ps_reset) keeps a link's CCCs, so a subscription that a
+## failed repeat left would outlive it, and the next repeat's subscribe would give
+## "already_subscribed". Each one is unsubscribed. When an unsubscribe fails, its device is
+## disconnected instead, which ends all of its subscriptions with the link; reset_peripheral()
+## then connects the session's peripheral again. Returns ok, or the failure of that disconnect.
+func drop_subscriptions() -> Dictionary:
+	await _halt_if_stale()
+	if not is_instance_valid(client):
+		return _success(null)
+	var active: Dictionary = client.active_subscriptions()
+	for address: String in active:
+		for pair: Array in active[address]:
+			var handle = client.manager.get_device(address)
+			if handle == null:
+				break
+			var dropped: Dictionary = await client.unsubscribe(handle, pair[0], pair[1])
+			await _halt_if_stale()
+			if dropped.ok:
+				continue
+			var unlinked: Dictionary = await client.disconnect_device(client.manager.get_device(address))
+			await _halt_if_stale()
+			if not unlinked.ok:
+				return unlinked
+			break
+	return _success(null)
 
 ## A client bound to a new manager from manager_factory, initialized unless `initialize` is false
 ## (T01 initializes its own). The session's client and manager are first freed in good order

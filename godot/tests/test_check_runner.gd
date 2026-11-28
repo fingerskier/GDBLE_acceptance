@@ -245,6 +245,23 @@ class StaleReachCheck extends "res://checks/acceptance_check.gd":
 		write_returned = true
 
 
+## Subscribes to notify/notify and fails without unsubscribing, as a check that fails part-way
+## would. It notes each subscribe's value, or its error code.
+class LeftSubscribedCheck extends "res://checks/acceptance_check.gd":
+	var values: Array = []
+
+	func _init(check_id: String, repeats: int) -> void:
+		id = check_id
+		requires = PackedStringArray(["peripheral"])
+		repeat = repeats
+
+	func run(ctx: CheckContext) -> CheckResult:
+		var notify := ctx.uuids("notify/notify")
+		var subscribed: Dictionary = await ctx.client.subscribe(ctx.device, notify[0], notify[1])
+		values.append(subscribed.value if subscribed.ok else subscribed.error.code)
+		return CheckResult.fail("LEFT_SUBSCRIBED")
+
+
 ## Swaps in a fresh client and manager, as T02 does, scans with it and frees it.
 class FreshClientCheck extends "res://checks/acceptance_check.gd":
 	var kinds: Array = []
@@ -286,6 +303,9 @@ var read_terminals: Array = []
 var disconnect_times: Array = []
 ## Virtual ms of every scan_started any manager emitted.
 var scan_starts: Array = []
+## [operation, phase, characteristic UUID] of every terminal subscribe, unsubscribe and write
+## event any manager emitted, in order.
+var gatt_terminals: Array = []
 var host: Node
 var ctx: CheckContext
 var runner: CheckRunner
@@ -548,6 +568,47 @@ func test_stale_check_cannot_reach_the_session() -> bool:
 	await _finish()
 	return true
 
+## R-P3-20: a repeat that fails while subscribed leaves its subscription active, and btleplug's
+## reset_state keeps the link's CCCs. The next preparation unsubscribes it before the reset, so
+## the next repeat's subscribe is a clean one, not "already_subscribed".
+func test_leftover_subscription_ends_before_the_reset() -> bool:
+	_start("leftover")
+	var left := LeftSubscribedCheck.new("T09", 3)
+	var summary: Dictionary = await runner.run([left], 0, ctx, writer)
+	check(summary == {"T09": _entry(0, 3, 0, "LEFT_SUBSCRIBED")}, "every repeat ran, and failed as scripted: %s" % [summary])
+	check(left.values == [null, null, null], "every repeat's subscribe was a clean one: %s" % [left.values])
+	var notify: String = ProfileGen.CHARS["notify/notify"].uuid
+	var control: String = ProfileGen.CHARS["control/control_point"].uuid
+	var order := []
+	for terminal: Array in gatt_terminals:
+		if terminal[1] == &"succeeded" and (terminal[2] == notify or (terminal[0] == &"write" and terminal[2] == control)):
+			order.append(terminal[0])
+	check(order == [&"write", &"subscribe", &"unsubscribe", &"write", &"subscribe", &"unsubscribe", &"write", &"subscribe"],
+		"each later preparation unsubscribed notify/notify before the reset's write: %s" % [order])
+	check(disconnect_times.is_empty(), "no link was dropped for it: %s" % [disconnect_times])
+	check(ctx.client.ledger.violations().is_empty(), "ledger: %s" % [ctx.client.ledger.violations()])
+	await _finish()
+	return true
+
+## R-P3-20: a leftover the preparation can't unsubscribe (here its terminal event never comes, so
+## the client's wait ends with HARNESS_TIMEOUT) costs the link instead: the device is disconnected,
+## which ends every subscription with it, and connected again before the reset. The next repeat
+## still runs, and its subscribe is a clean one.
+func test_leftover_that_wont_unsubscribe_drops_the_link() -> bool:
+	_start("leftover_stuck")
+	faults["drop_terminal"] = &"unsubscribe"
+	var left := LeftSubscribedCheck.new("T09", 2)
+	var summary: Dictionary = await runner.run([left], 0, ctx, writer)
+	check(summary == {"T09": _entry(0, 2, 0, "LEFT_SUBSCRIBED")}, "both repeats ran, so the preparation recovered: %s" % [summary])
+	check(left.values == [null, null], "the second repeat's subscribe was a clean one: %s" % [left.values])
+	check(disconnect_times.size() == 1, "the preparation dropped the link once: %s" % [disconnect_times])
+	check(managers.size() == 1, "it reconnected on the same manager: %d managers" % managers.size())
+	var violations := ctx.client.ledger.violations()
+	check(violations.size() == 1 and violations[0].contains("(unsubscribe, ") and violations[0].ends_with(": 0 terminal events"),
+		"only the unsubscribe that never ended lacks its terminal event: %s" % [violations])
+	await _finish()
+	return true
+
 func test_t20_runs_last() -> bool:
 	_start("t20_last")
 	var contract := ScriptedCheck.new("T20", ["peripheral"])
@@ -783,7 +844,9 @@ func _make_manager() -> Node:
 	made.free_delay_ms = free_delay_ms
 	made.ble_event.connect(func(event: Dictionary):
 		if event.terminal and event.operation == &"read":
-			read_terminals.append([event.operation_id, clock.now_ms()]))
+			read_terminals.append([event.operation_id, clock.now_ms()])
+		if event.terminal and event.operation in [&"subscribe", &"unsubscribe", &"write"]:
+			gatt_terminals.append([event.operation, event.phase, event.characteristic_uuid]))
 	made.device_disconnected.connect(func(_address: String): disconnect_times.append(clock.now_ms()))
 	made.scan_started.connect(func(): scan_starts.append(clock.now_ms()))
 	managers.append(made)
