@@ -10,6 +10,8 @@ const CheckRegistry = preload("res://checks/check_registry.gd")
 const CheckResult = preload("res://checks/check_result.gd")
 const ChecksMode = preload("res://app/checks_mode.gd")
 const FakeBle = preload("res://tests/fakes/fake_ble.gd")
+const FakeManager = preload("res://tests/fakes/fake_manager.gd")
+const SwappingCheck = preload("res://tests/swapping_check.gd")
 const ProfileGen = preload("res://checks/profile_gen.gd")
 const VirtualClock = preload("res://checks/virtual_clock.gd")
 
@@ -23,6 +25,8 @@ const TIME_SCALE := 50.0
 class FakeCheck extends "res://checks/acceptance_check.gd":
 	var code := ""
 	var runs := 0
+	## func() called when run() starts, to observe the UI mid-run.
+	var probe := Callable()
 
 	func _init(check_id: String, fail_code := "", needs := true) -> void:
 		id = check_id
@@ -32,6 +36,8 @@ class FakeCheck extends "res://checks/acceptance_check.gd":
 
 	func run(ctx: CheckContext) -> CheckResult:
 		runs += 1
+		if probe.is_valid():
+			probe.call()
 		await ctx.clock.sleep(0.1)
 		if code.is_empty():
 			return CheckResult.ok({"cycles_passed": 7, "slowest_cycle_ms": 1234})
@@ -59,6 +65,8 @@ var clock: VirtualClock
 var peripherals: Array = []
 var live_samples: Array = []
 var made := 0
+## Milliseconds that freeing a FakeBle manager blocks the main thread, as a native free does.
+var free_delay_ms := 0
 var mode: ChecksMode
 var _on_frame: Callable
 var _on_node: Callable
@@ -125,6 +133,29 @@ func test_run_selected_and_the_detail_line() -> bool:
 	await _finish()
 	return true
 
+## S1 / R-P3-33: the activity line tells a repeat's preparation (reset, reconnect) from the run
+## itself. Both texts are captured at the moment the runner enters the step, so no frame time
+## is involved.
+func test_activity_line_tells_preparing_from_running() -> bool:
+	var probed := FakeCheck.new("A1")
+	var runs_seen := []
+	var preps_seen := []
+	_start([probed])
+	probed.probe = func() -> void: runs_seen.append(mode.activity_text())
+	mode.runner.step_changed.connect(func(kind: String, check_id: String) -> void:
+		if kind == "preparation":
+			preps_seen.append([check_id, mode.activity_text()]))
+	mode.repeat_box.value = 2
+	await mode.run_all()
+	check(preps_seen.size() == 2, "two preparations, one per repeat (%d)" % preps_seen.size())
+	check(not preps_seen.is_empty() and preps_seen[0][0] == "A1" and preps_seen[0][1].begins_with("Preparing A1 for run 1 of 2"),
+		"preparation text: %s" % [preps_seen])
+	check(preps_seen.size() == 2 and preps_seen[1][1].begins_with("Preparing A1 for run 2 of 2"), "the second preparation: %s" % [preps_seen])
+	check(runs_seen.size() == 2 and runs_seen[0].begins_with("Running A1, run 1 of 2"), "run text: %s" % [runs_seen])
+	check(mode.runner.step_kind == "", "no step once the run is over: %s" % mode.runner.step_kind)
+	await _finish()
+	return true
+
 func test_stop_ends_a_run_and_keeps_the_session() -> bool:
 	var hang := HangingCheck.new("H1")
 	_start([hang])
@@ -170,13 +201,62 @@ func test_shutdown_during_a_run_leaves_exactly_one_manager() -> bool:
 			break
 		await tree.process_frame
 	check(hang.started, "the check began")
+	var finished_runs := []
+	mode.run_finished.connect(func(summary: Dictionary, _code: int) -> void: finished_runs.append(summary))
 	var started := Time.get_ticks_msec()
 	await mode.shutdown()
 	var elapsed := Time.get_ticks_msec() - started
 	check(elapsed < 3000, "shutdown took %d ms; the mode's share is 3 s" % elapsed)
+	# cancel() is what stops the check from driving the peripheral during the teardown (R-P3-17):
+	# the run ends on the next idle frame and the mode reports it.
+	await tree.process_frame
+	await tree.process_frame
+	check(not mode.runner.is_running() and not mode.is_running(), "shutdown cancelled the run")
+	check(finished_runs.size() == 1, "run_finished fired once (%d)" % finished_runs.size())
 	check(is_instance_valid(mode.manager) and mode.manager == mode.ctx.manager, "the mode names the session's manager")
 	check(FakeBle.Manager.live_count == 1, "exactly one manager is left for the shell's one free (live %d)" % FakeBle.Manager.live_count)
 	await _finish()
+	return true
+
+## Carries item 3: stop the real ChecksMode at several points of a manager swap, with a blocking
+## free as a native manager's. Each time exactly one manager is left, it is the mode's, no manager
+## is made afterwards, and none outlives the mode; the FakeManager + FakeBle sum never passes 1.
+func test_shutdown_during_manager_swaps_leaves_one_manager() -> bool:
+	var swaps_seen := 0
+	var ones := 0
+	for offset in [0, 3, 9]:
+		var swapper := SwappingCheck.new()
+		_start([swapper])
+		free_delay_ms = 120
+		mode.run_all()
+		for _frame in 600:
+			if swapper.started:
+				break
+			await tree.process_frame
+		check(swapper.started, "offset %d: the check began" % offset)
+		for _frame in offset:
+			await tree.process_frame
+		var started := Time.get_ticks_msec()
+		await mode.shutdown()
+		check(Time.get_ticks_msec() - started < 3000, "offset %d: shutdown fits the mode's 3 s" % offset)
+		await tree.process_frame
+		await tree.process_frame
+		var sum := FakeBle.Manager.live_count + FakeManager.live_count
+		# A stop between a swap's free and its make leaves no manager at all: that is correct, since
+		# the abandoned swap never makes the new one. Otherwise the one left is the mode's.
+		check(sum <= 1, "offset %d: at most one manager is live (%d)" % [offset, sum])
+		check((sum == 1) == is_instance_valid(mode.manager), "offset %d: mode.manager names the live manager, if any (live %d)" % [offset, sum])
+		if sum == 1:
+			ones += 1
+			check(mode.manager == mode.ctx.manager, "offset %d: it is the session's manager" % offset)
+		var made_then := made
+		for _frame in 20:
+			await tree.process_frame
+		check(made == made_then, "offset %d: no manager was made after shutdown (%d -> %d)" % [offset, made_then, made])
+		swaps_seen += swapper.swaps
+		await _finish()
+	check(ones >= 1, "at least one stop left the one live manager (%d of 3)" % ones)
+	check(swaps_seen >= 1, "the offsets reached at least one finished swap (%d)" % swaps_seen)
 	return true
 
 func test_shutdown_when_idle_and_when_never_run() -> bool:
@@ -232,6 +312,7 @@ func _start(listed: Array) -> void:
 	DirAccess.make_dir_recursive_absolute(FOLDER)
 	_remove(RESULTS)
 	made = 0
+	free_delay_ms = 0
 	live_samples = []
 	clock = VirtualClock.new()
 	clock.time_scale = TIME_SCALE
@@ -239,15 +320,17 @@ func _start(listed: Array) -> void:
 	mode = ChecksMode.new(_make_manager, clock, listed)
 	mode.results_path = RESULTS
 	mode.settings_path = FOLDER + "/settings.cfg"
-	_on_frame = func(): live_samples.append(FakeBle.Manager.live_count)
-	_on_node = func(_node: Node): live_samples.append(FakeBle.Manager.live_count)
+	_on_frame = func(): live_samples.append(FakeBle.Manager.live_count + FakeManager.live_count)
+	_on_node = func(_node: Node): live_samples.append(FakeBle.Manager.live_count + FakeManager.live_count)
 	tree.process_frame.connect(_on_frame)
 	tree.node_added.connect(_on_node)
 	tree.root.add_child(mode)
 
 func _make_manager() -> Node:
 	made += 1
-	return FakeBle.Manager.new(clock, peripherals)
+	var fake := FakeBle.Manager.new(clock, peripherals)
+	fake.free_delay_ms = free_delay_ms
+	return fake
 
 ## Frees the mode as the shell does and checks that no manager outlived it, or had company.
 func _finish() -> void:
@@ -260,7 +343,7 @@ func _finish() -> void:
 	tree.node_added.disconnect(_on_node)
 	_on_frame = Callable()
 	_on_node = Callable()
-	check(live_samples.is_empty() or live_samples.max() <= 1, "managers alive at once, at most: %s" % [live_samples.max() if not live_samples.is_empty() else 0])
+	check(live_samples.is_empty() or live_samples.max() <= 1, "managers alive at once (FakeManager + FakeBle), at most: %s" % [live_samples.max() if not live_samples.is_empty() else 0])
 	check(FakeBle.Manager.live_count == 0, "a FakeBle manager outlived the mode (live: %d)" % FakeBle.Manager.live_count)
 	_remove(RESULTS)
 

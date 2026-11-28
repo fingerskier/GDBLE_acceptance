@@ -6,6 +6,10 @@ const ShellScript = preload("res://app/shell.gd")
 const ExploreMode = preload("res://app/explore_mode.gd")
 const ChecksMode = preload("res://app/checks_mode.gd")
 const ResultsMode = preload("res://app/results_mode.gd")
+const FakeBle = preload("res://tests/fakes/fake_ble.gd")
+const ProfileGen = preload("res://checks/profile_gen.gd")
+const SwappingCheck = preload("res://tests/swapping_check.gd")
+const VirtualClock = preload("res://checks/virtual_clock.gd")
 const FakeManager = preload("res://tests/fakes/fake_manager.gd")
 const GdbleLoader = preload("res://checks/gdble_loader.gd")
 const ADDRESS := "AA:BB:CC:DD:EE:01"
@@ -344,6 +348,64 @@ func test_shell_applies_scale_and_safe_area() -> bool:
 	shell.queue_free()
 	await tree.process_frame
 	window.content_scale_factor = before
+	return true
+
+## Carries item 3: the shell switches into the real ChecksMode, which runs a check that swaps its
+## BLE manager, and out to Explore (and back) in the middle of a swap, with a blocking free. The
+## FakeManager + FakeBle sum, sampled per frame and per node added, never passes 1.
+func test_switching_through_the_real_checks_mode_keeps_one_manager() -> bool:
+	check(FakeManager.live_count == 0 and FakeBle.Manager.live_count == 0, "a manager from an earlier test is still alive")
+	var clock := VirtualClock.new()
+	clock.time_scale = 50.0
+	var peripherals := [FakeBle.Peripheral.new(ProfileGen.NAME, ADDRESS, clock)]
+	var swapper := SwappingCheck.new()
+	var made_ble := [0]
+	var ble_factory := func() -> Node:
+		made_ble[0] += 1
+		var fake := FakeBle.Manager.new(clock, peripherals)
+		fake.free_delay_ms = 120
+		return fake
+	var shell = Shell.instantiate()
+	shell.mode_factory = func(mode_name: StringName):
+		if mode_name == &"checks":
+			return ChecksMode.new(ble_factory, clock, [swapper])
+		return ExploreMode.new(FakeManager.new())
+	var samples := []
+	var on_frame := func(): samples.append(FakeManager.live_count + FakeBle.Manager.live_count)
+	var on_node := func(_node): samples.append(FakeManager.live_count + FakeBle.Manager.live_count)
+	tree.process_frame.connect(on_frame)
+	tree.node_added.connect(on_node)
+	tree.root.add_child(shell)
+	for offset in [0, 5]:
+		await shell.switch_to(&"checks")
+		check(shell.current is ChecksMode, "offset %d: the real Checks mode is current" % offset)
+		swapper.started = false
+		shell.current.run_all()
+		for _frame in 600:
+			if swapper.started:
+				break
+			await tree.process_frame
+		check(swapper.started, "offset %d: the swapping check began" % offset)
+		for _frame in offset:
+			await tree.process_frame
+		await shell.switch_to(&"explore")
+		check(shell.current is ExploreMode, "offset %d: back in Explore" % offset)
+		check(FakeBle.Manager.live_count == 0 and FakeManager.live_count == 1,
+			"offset %d: only Explore's manager is left (FakeBle %d, FakeManager %d)" % [offset, FakeBle.Manager.live_count, FakeManager.live_count])
+		var made_then: int = made_ble[0]
+		for _frame in 20:
+			await tree.process_frame
+		check(made_ble[0] == made_then, "offset %d: the freed Checks mode made no manager afterwards" % offset)
+	tree.process_frame.disconnect(on_frame)
+	tree.node_added.disconnect(on_node)
+	check(not samples.is_empty() and samples.max() <= 1, "managers alive at once, per sample: %s" % [samples.max() if not samples.is_empty() else 0])
+	check(swapper.swaps >= 1, "the check swapped at least once (%d)" % swapper.swaps)
+	shell.queue_free()
+	for _frame in 60:
+		if FakeManager.live_count == 0 and FakeBle.Manager.live_count == 0:
+			break
+		await tree.process_frame
+	check(FakeManager.live_count == 0 and FakeBle.Manager.live_count == 0, "no manager outlived the shell")
 	return true
 
 func test_desktop_shell_leaves_the_window_alone() -> bool:

@@ -103,6 +103,9 @@ func _ready() -> void:
 	runner = CheckRunner.new()
 	add_child(runner)
 	runner.progress.connect(_on_progress)
+	runner.step_changed.connect(func(_kind: String, _check_id: String) -> void:
+		if _running:
+			activity_line.text = activity_text())
 	_build_ui()
 	_show_status()
 	set_process(false)
@@ -196,11 +199,15 @@ func activity_text() -> String:
 	if current.is_empty():
 		return "Working for %d s." % total_s
 	var waiting_s := int((clock.now_ms() - _last_result_ms) / 1000.0)
+	var number: int = _results_in.get(current, 0) + 1
 	if ctx.peripheral.is_empty() and _by_id[current].requires.has("peripheral"):
 		return "Finding the peripheral, then running %s. %d s so far. A reset or reconnect can take up to %d s; Stop is always available." % [
 			current, total_s, PREPARE_MAX_S]
+	if runner.step_kind == CheckRunner.STEP_PREPARATION:
+		return "Preparing %s for run %d of %d: resetting and reconnecting the peripheral, %d s since the last result (up to %d s). Stop is always available." % [
+			current, number, _due.get(current, 1), waiting_s, PREPARE_MAX_S]
 	return "Running %s, run %d of %d: %d s since the last result, %d s in all. A reset or reconnect can take up to %d s." % [
-		current, _results_in.get(current, 0) + 1, _due.get(current, 1), waiting_s, total_s, PREPARE_MAX_S]
+		current, number, _due.get(current, 1), waiting_s, total_s, PREPARE_MAX_S]
 
 ## The detail line of the row `check_id`: its last result's notable detail keys.
 func detail_text(check_id: String) -> String:

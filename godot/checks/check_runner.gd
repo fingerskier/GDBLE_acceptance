@@ -28,6 +28,8 @@ extends Node
 
 signal progress(check_id: String, run: int, result: CheckResult)
 signal finished(summary: Dictionary)
+## A new step began: its kind (STEP_*) and the id of the check it serves ("" for discovery).
+signal step_changed(kind: String, check_id: String)
 ## The step in flight ended, or cancel() was called.
 signal _woke
 
@@ -44,9 +46,19 @@ const ADVERTISING_RESUME_S := 1.0
 const NO_RESET: Array[String] = ["T00", "T01", "T20"]
 ## The check that runs after every other.
 const LAST := "T20"
+## The kinds of step a UI can tell apart (step_kind): finding the peripheral, a repeat's
+## preparation (reset, reconnect), the repeat itself, and replacing a timed-out manager.
+const STEP_DISCOVERY := "discovery"
+const STEP_PREPARATION := "preparation"
+const STEP_RUN := "run"
+const STEP_REPLACEMENT := "replacement"
 const DIS_FIRMWARE := "dis/firmware_revision"
 const DIS_BOARD := "dis/model_number"
 
+## The kind of the step in flight and the check it serves, or "" between steps and outside a run.
+## For display only; the run's semantics don't read them.
+var step_kind := ""
+var step_check := ""
 var _running := false
 var _cancelled := false
 var _generation := 0
@@ -85,6 +97,8 @@ func run(checks: Array, repeat_override: int, ctx: CheckContext, writer: Results
 	if _writer != null:
 		_writer.generation = -1
 	_running = false
+	step_kind = ""
+	step_check = ""
 	var summary := _summary.duplicate(true)
 	finished.emit(summary)
 	return summary
@@ -140,7 +154,7 @@ func _discover(ordered: Array) -> void:
 	var wants_second := ordered.any(func(check) -> bool: return check.requires.has("second_peripheral"))
 	if not wants_second and not ordered.any(func(check) -> bool: return check.requires.has("peripheral")):
 		return
-	var outcome := await _in_step(_find_peripherals.bind(wants_second))
+	var outcome := await _in_step(_find_peripherals.bind(wants_second), 0.0, STEP_DISCOVERY, "")
 	if _cancelled or not (outcome.value is Dictionary):
 		return
 	var found: Dictionary = outcome.value
@@ -210,7 +224,7 @@ func _run_check(check: AcceptanceCheck, repeat_override: int) -> void:
 			return
 		var counted := _reconnect_counts()
 		if check.requires.has("peripheral") and not NO_RESET.has(check.id):
-			var prepared := await _in_step(_prepare.bind(check))
+			var prepared := await _in_step(_prepare.bind(check), 0.0, STEP_PREPARATION, check.id)
 			if _cancelled:
 				return
 			var preparation: Dictionary = prepared.value if prepared.value is Dictionary else {}
@@ -221,14 +235,14 @@ func _run_check(check: AcceptanceCheck, repeat_override: int) -> void:
 				_record(check, run_number, _with_reconnects(unprepared, counted), 0)
 				continue
 		var started := _session.clock.now_ms()
-		var outcome := await _in_step(Callable(check, &"run"), check.timeout_s)
+		var outcome := await _in_step(Callable(check, &"run"), check.timeout_s, STEP_RUN, check.id)
 		if _cancelled:
 			return
 		var elapsed := _session.clock.now_ms() - started
 		if outcome.timed_out:
 			var timed_out := CheckResult.fail(CheckResult.HARNESS_TIMEOUT, {"timeout_s": check.timeout_s})
 			_record(check, run_number, _with_reconnects(timed_out, counted), elapsed)
-			await _in_step(_replace_manager)
+			await _in_step(_replace_manager, 0.0, STEP_REPLACEMENT, check.id)
 		else:
 			_record(check, run_number, _with_reconnects(_as_result(outcome.value), counted), elapsed)
 
@@ -292,7 +306,10 @@ func _replace_manager(step: CheckContext) -> Dictionary:
 ## Runs work(step) as the current step, on a context of its own, and waits until it returns, its
 ## timeout passes on the session clock, or cancel() is called. Returns the step's state:
 ## {generation, done, value, timed_out, deadline_ms}.
-func _in_step(work: Callable, timeout_s := 0.0) -> Dictionary:
+func _in_step(work: Callable, timeout_s := 0.0, kind := "", check_id := "") -> Dictionary:
+	step_kind = kind
+	step_check = check_id
+	step_changed.emit(kind, check_id)
 	_generation += 1
 	var generation := _generation
 	var scope := CheckContext.Scope.new()
